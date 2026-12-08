@@ -1,0 +1,921 @@
+{
+  "schema_version": "0.1",
+  "updated": "2026-12-04",
+  "note": "属性三级：decisive=此处不同必判1/0；general=此处不同降为1，且相同不足以单独支撑判2；ignorable=不参与比对。规则只定义看什么、怎么看，不给出标签结论。",
+  "defaults": {
+    "rule_id": "DEFAULT-G4",
+    "name": "通用兜底（未命中类目规则时使用）",
+    "attributes": [
+      {
+        "name": "品牌 / 型号",
+        "level": "decisive",
+        "evidence": "both",
+        "check": "两侧可读的品牌标识、型号字符串是否完全一致（含后缀与代际编号）？"
+      },
+      {
+        "name": "结构设计",
+        "level": "decisive",
+        "evidence": "image",
+        "check": "整体轮廓、部件数量、接缝与开孔位置是否逐处对应？"
+      },
+      {
+        "name": "颜色 / 图案",
+        "level": "general",
+        "evidence": "image",
+        "check": "主色与图案排布是否一致（排除光照与白平衡偏差）？"
+      },
+      {
+        "name": "材质 / 规格",
+        "level": "general",
+        "evidence": "both",
+        "check": "可读到的材质标识、尺寸与容量参数是否一致？"
+      }
+    ],
+    "ignorable": [
+      "拍摄角度与透视形变",
+      "背景与道具",
+      "光照色偏",
+      "分辨率差异",
+      "图片压缩伪影"
+    ],
+    "confusable": [
+      "同款不同配色：颜色属一般属性，差异成立即降为 1，不要判 0",
+      "同系列不同代：外观相近但结构细节改版，属决定性差异，判 1"
+    ]
+  },
+  "categories": [
+    {
+      "id": "footwear",
+      "rule_id": "C-FOOTWEAR",
+      "name": "鞋类",
+      "aliases": [
+        "鞋",
+        "鞋子",
+        "鞋类",
+        "shoes",
+        "footwear",
+        "shoe"
+      ],
+      "attributes": [
+        {
+          "name": "鞋型类别",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是否同一鞋型（运动鞋 / 凉鞋 / 靴 / 拖鞋 / 高跟鞋），鞋帮高度（低帮、中帮、高帮）是否一致？"
+        },
+        {
+          "name": "大底纹路",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "大底花纹走向、沟槽数量与分布是否逐段对应？侧面可见纹路是否延伸到相同位置？"
+        },
+        {
+          "name": "鞋面拼接分区",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "鞋面由几块面料拼接，拼接缝的位置与走向是否一一对应？"
+        },
+        {
+          "name": "品牌标识",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "logo 或品牌字样的位置、大小、字体形态是否一致（含鞋舌、侧帮、鞋垫）？"
+        },
+        {
+          "name": "配色",
+          "level": "general",
+          "evidence": "image",
+          "check": "主色、辅色及其分布区域是否一致？"
+        },
+        {
+          "name": "材质",
+          "level": "general",
+          "evidence": "both",
+          "check": "可读到的材质说明（皮革 / 织物 / 合成）是否一致？"
+        }
+      ],
+      "ignorable": [
+        "拍摄角度",
+        "背景",
+        "鞋带系法",
+        "鞋撑或填充纸",
+        "试穿模特"
+      ],
+      "confusable": [
+        "同款不同配色 → 1（颜色差异成立，但不是不同商品）",
+        "同系列相邻代、大底纹路改版 → 1，纹路是决定性属性"
+      ],
+      "cases": {
+        "pos": "同一款坡跟凉鞋，搜索图与主图鞋跟高度、绑带走向、鞋床形状一致 → 2",
+        "neg1": "同一品牌同系列，但大底由波浪纹改为颗粒纹 → 1",
+        "neg0": "搜索图是凉鞋，候选是运动鞋（用途不同）→ 0"
+      }
+    },
+    {
+      "id": "footwear.sandal",
+      "rule_id": "C-FOOTWEAR-SANDAL",
+      "name": "凉鞋 / 拖鞋",
+      "aliases": [
+        "凉鞋",
+        "拖鞋",
+        "sandal",
+        "flip flop",
+        "坡跟凉鞋",
+        "凉拖"
+      ],
+      "parent": "footwear",
+      "attributes": [
+        {
+          "name": "鞋跟形态",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "平底、坡跟还是细跟？跟高相对鞋长的比例是否接近？"
+        },
+        {
+          "name": "绑带结构",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "绑带数量、宽度、交叉走向与固定方式（搭扣 / 魔术贴 / 套脚）是否一致？"
+        },
+        {
+          "name": "鞋床轮廓",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "鞋床足弓支撑的隆起位置与脚趾分界线是否一致？"
+        },
+        {
+          "name": "装饰位置",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "蝴蝶结、水钻、金属扣等装饰的数量与位置是否对应？"
+        }
+      ],
+      "confusable": [
+        "跟高差 1cm 以内且比例接近 → 通常仍判 2（属不可验证的细微差异）",
+        "绑带数量不同 → 1（结构设计差异）"
+      ]
+    },
+    {
+      "id": "footwear.sneaker",
+      "rule_id": "C-FOOTWEAR-SNEAKER",
+      "name": "运动鞋 / 板鞋",
+      "aliases": [
+        "运动鞋",
+        "板鞋",
+        "球鞋",
+        "sneaker",
+        "sneakers",
+        "running shoes",
+        "canvas shoes"
+      ],
+      "parent": "footwear",
+      "attributes": [
+        {
+          "name": "鞋头形状",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "鞋头是圆头、尖头还是方头？鞋头包边的高度与弧度是否一致？"
+        },
+        {
+          "name": "侧帮结构",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "侧帮条纹 / 支撑片 / logo 的走向与数量是否一致？"
+        },
+        {
+          "name": "鞋带孔",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "鞋带孔的排数与每排孔数是否一致？"
+        },
+        {
+          "name": "中底形态",
+          "level": "general",
+          "evidence": "image",
+          "check": "中底厚度相对鞋帮高度的比例是否接近（差异 10% 以内）？"
+        }
+      ],
+      "confusable": [
+        "同款不同配色（如黑白互换）→ 1",
+        "鞋带孔少一排通常属不同鞋型 → 1"
+      ]
+    },
+    {
+      "id": "lighting",
+      "rule_id": "C-LIGHTING",
+      "name": "照明 / 灯泡",
+      "aliases": [
+        "灯泡",
+        "灯",
+        "照明",
+        "light bulb",
+        "led bulb",
+        "bulb",
+        "灯管"
+      ],
+      "attributes": [
+        {
+          "name": "灯头接口",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "螺口或卡口型号是否一致（E26 / E12 / GU10 / B22），接口直径与螺纹高度是否对应？"
+        },
+        {
+          "name": "泡壳形状",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "泡壳是标准球形、球泡、烛形还是射灯杯形？最大直径与高度的比例是否一致？"
+        },
+        {
+          "name": "泡壳处理",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "玻璃是透明、磨砂还是乳白涂层？是否可见内部灯丝结构？"
+        },
+        {
+          "name": "规格标识",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的瓦数、色温（如 2700K / 5000K）、流明值是否一致？"
+        },
+        {
+          "name": "包装版式",
+          "level": "general",
+          "evidence": "image",
+          "check": "包装盒形状、印刷版式与型号排版是否一致？"
+        }
+      ],
+      "ignorable": [
+        "点亮状态与光晕",
+        "背景",
+        "拍摄曝光",
+        "包装轻微磕碰"
+      ],
+      "confusable": [
+        "同瓦数不同色温（暖白 / 冷白）→ 1",
+        "同型号不同包装版本（新旧包装）→ 通常 1，包装版式属一般属性但差异成立即降级"
+      ]
+    },
+    {
+      "id": "home_textile",
+      "rule_id": "C-HOME-TEXTILE",
+      "name": "家居纺织（枕头 / 床品 / 浴品）",
+      "aliases": [
+        "枕头",
+        "枕",
+        "床品",
+        "床单",
+        "浴巾",
+        "毛巾",
+        "pillow",
+        "bedding",
+        "towel",
+        "home bed and bath"
+      ],
+      "attributes": [
+        {
+          "name": "尺寸规格",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的尺寸标注（Standard / Queen / King，或 cm / inch 数值）是否一致？"
+        },
+        {
+          "name": "外形轮廓",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是标准矩形、异形（护颈、U 型）还是卷状？长宽比与厚度是否一致？"
+        },
+        {
+          "name": "缝线分区",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是否有分区缝线、滚边或绗缝？分区数量与位置是否对应？"
+        },
+        {
+          "name": "图案花型",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "印花或织纹的图案单元、排布方向与密度是否一致？"
+        },
+        {
+          "name": "材质",
+          "level": "general",
+          "evidence": "both",
+          "check": "可读到的填充物与面料成分（记忆棉 / 羽绒 / 棉）是否一致？"
+        }
+      ],
+      "ignorable": [
+        "蓬松度与填充状态",
+        "拍摄角度",
+        "褶皱",
+        "包装袋反光"
+      ],
+      "confusable": [
+        "同款不同尺寸（Standard vs Queen）→ 1",
+        "同图案不同配色 → 1"
+      ]
+    },
+    {
+      "id": "food_health",
+      "rule_id": "C-FOOD-HEALTH",
+      "name": "食品 / 保健品",
+      "aliases": [
+        "食品",
+        "零食",
+        "保健",
+        "营养补充",
+        "grocery",
+        "food",
+        "supplement",
+        "mineral supplement"
+      ],
+      "attributes": [
+        {
+          "name": "品牌与品名",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "品牌名与产品名（含口味 / 变体词）是否逐字一致？"
+        },
+        {
+          "name": "净含量 / 规格",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的净含量、片数、单份剂量是否一致（如 500ml vs 470ml）？"
+        },
+        {
+          "name": "包装版式",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "容器形状、标签分区、主视觉排版与色块位置是否一致？"
+        },
+        {
+          "name": "配方标识",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的成分表关键项、认证标识（有机 / 非转基因）是否一致？"
+        },
+        {
+          "name": "口味配色",
+          "level": "general",
+          "evidence": "image",
+          "check": "口味对应的包装配色与图示是否一致？"
+        }
+      ],
+      "ignorable": [
+        "促销贴标与价格签",
+        "批次喷码",
+        "包装磨损",
+        "拍摄反光",
+        "陈列道具"
+      ],
+      "confusable": [
+        "同品牌同品名不同口味 → 1",
+        "同款不同规格（家庭装 / 便携装）→ 1，净含量是决定性属性"
+      ]
+    },
+    {
+      "id": "office_supplies",
+      "rule_id": "C-OFFICE-SUPPLIES",
+      "name": "办公用品与耗材",
+      "aliases": [
+        "办公",
+        "办公用品",
+        "耗材",
+        "文具",
+        "office",
+        "office supplies",
+        "stationery"
+      ],
+      "attributes": [
+        {
+          "name": "型号编码",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的型号 / 料号字符串是否完全一致（含后缀字母与地区代码）？"
+        },
+        {
+          "name": "尺寸规格",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的尺寸标注（如 8.5x11 in、A4）与容量规格是否一致？"
+        },
+        {
+          "name": "适配对象",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "标注的适配机型 / 设备系列是否一致？"
+        },
+        {
+          "name": "包装版式",
+          "level": "general",
+          "evidence": "image",
+          "check": "包装形状、印刷版式与数量标注是否一致？"
+        }
+      ],
+      "ignorable": [
+        "包装磕碰与折角",
+        "条形码区域",
+        "拍摄角度"
+      ],
+      "confusable": [
+        "同系列不同容量（标准容量 vs 高容量）→ 1",
+        "同型号不同地区版本 → 1"
+      ]
+    },
+    {
+      "id": "office_supplies.writing_board",
+      "rule_id": "C-OFFICE-WRITING-BOARD",
+      "name": "白板 / 书写板",
+      "aliases": [
+        "白板",
+        "书写板",
+        "writing board",
+        "dry erase board",
+        "whiteboard"
+      ],
+      "parent": "office_supplies",
+      "attributes": [
+        {
+          "name": "板面尺寸",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的板面尺寸（如 8.5 x 11 in）与长宽比是否一致？"
+        },
+        {
+          "name": "边框与材质",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "边框材质（塑料 / 铝 / 木）与颜色、边角处理是否一致？"
+        },
+        {
+          "name": "附件与挂件",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "笔托、挂绳、磁扣的数量与安装位置是否对应？"
+        },
+        {
+          "name": "板面处理",
+          "level": "general",
+          "evidence": "image",
+          "check": "板面是纯白、网格还是带印刷标尺？"
+        }
+      ]
+    },
+    {
+      "id": "office_supplies.ink_toner",
+      "rule_id": "C-OFFICE-INK-TONER",
+      "name": "墨粉 / 硒鼓 / 墨水",
+      "aliases": [
+        "墨粉",
+        "硒鼓",
+        "墨盒",
+        "墨水",
+        "toner",
+        "ink cartridge",
+        "ink or toner"
+      ],
+      "parent": "office_supplies",
+      "attributes": [
+        {
+          "name": "型号编码",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "硒鼓 / 墨盒型号编码是否逐字符一致？"
+        },
+        {
+          "name": "适配机型",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "标注的适配打印机型号列表是否一致？"
+        },
+        {
+          "name": "颜色版本",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "是黑色还是彩色（CMYK 中的哪一色）？"
+        },
+        {
+          "name": "包装版式",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "包装盒造型、色块与型号排版位置是否一致？"
+        },
+        {
+          "name": "芯片 / 容量",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "是否带芯片、标称页产量（如 2000 页）是否一致？"
+        }
+      ]
+    },
+    {
+      "id": "office_supplies.blank_media",
+      "rule_id": "C-OFFICE-BLANK-MEDIA",
+      "name": "空白存储介质（光盘 / U 盘）",
+      "aliases": [
+        "光盘",
+        "刻录盘",
+        "空白光盘",
+        "u盘",
+        "blank media",
+        "cd-r",
+        "dvd-r",
+        "bd-r"
+      ],
+      "parent": "office_supplies",
+      "attributes": [
+        {
+          "name": "介质规格",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "是 CD-R / DVD-R / DVD+R / BD-R 中的哪一种？"
+        },
+        {
+          "name": "容量",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "标称容量（700MB / 4.7GB / 25GB）与速度等级（如 16x）是否一致？"
+        },
+        {
+          "name": "包装形态",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是单张盒装、多张桶装还是 spindle？数量标注是否一致？"
+        },
+        {
+          "name": "盘面印刷",
+          "level": "general",
+          "evidence": "image",
+          "check": "盘面印刷图案、品牌字样的位置与配色是否一致？"
+        }
+      ]
+    },
+    {
+      "id": "electronics",
+      "rule_id": "C-ELECTRONICS",
+      "name": "电子与 3C 配件",
+      "aliases": [
+        "电子",
+        "数码",
+        "3c",
+        "electronics",
+        "配件",
+        "electronic"
+      ],
+      "attributes": [
+        {
+          "name": "型号与代际",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的型号字符串与代际编号（如第几代、Pro / Max 后缀）是否一致？"
+        },
+        {
+          "name": "开孔与接口布局",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "接口类型、数量与开孔位置是否逐处对应？"
+        },
+        {
+          "name": "按键布局",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "按键数量、排列与标识字符是否一致？"
+        },
+        {
+          "name": "品牌标识",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "logo 的位置、大小与工艺（丝印 / 浮雕）是否一致？"
+        },
+        {
+          "name": "配色与材质",
+          "level": "general",
+          "evidence": "image",
+          "check": "主色与表面处理（亮面 / 磨砂 / 皮革）是否一致？"
+        }
+      ],
+      "ignorable": [
+        "屏幕显示内容",
+        "贴膜与保护壳造成的遮挡",
+        "充电状态灯",
+        "拍摄反光"
+      ],
+      "confusable": [
+        "同型号相邻代（开孔位置微调）→ 1",
+        "同款不同配色 → 1"
+      ]
+    },
+    {
+      "id": "electronics.phone_case",
+      "rule_id": "C-ELECTRONICS-PHONE-CASE",
+      "name": "手机壳",
+      "aliases": [
+        "手机壳",
+        "保护壳",
+        "phone case",
+        "cellular phone case",
+        "case"
+      ],
+      "parent": "electronics",
+      "attributes": [
+        {
+          "name": "适配机型",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "标注的适配机型是否一致？"
+        },
+        {
+          "name": "摄像头开孔",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "摄像头模组开孔的形状、镜头数量与相对位置是否一致？"
+        },
+        {
+          "name": "按键与接口开孔",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "音量键、电源键、充电口的开孔位置与形态是否对应？"
+        },
+        {
+          "name": "结构与附加件",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是否带支架、卡槽、磁吸环？位置与形态是否一致？"
+        },
+        {
+          "name": "材质与手感",
+          "level": "general",
+          "evidence": "both",
+          "check": "透明、磨砂、液态硅胶、皮革中的哪一种？"
+        }
+      ]
+    },
+    {
+      "id": "electronics.keyboard",
+      "rule_id": "C-ELECTRONICS-KEYBOARD",
+      "name": "键盘",
+      "aliases": [
+        "键盘",
+        "keyboard",
+        "keyboards",
+        "机械键盘"
+      ],
+      "parent": "electronics",
+      "attributes": [
+        {
+          "name": "键位布局",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "键位数（104 / 87 / 68）与配列（全尺寸 / TKL / 紧凑）是否一致？"
+        },
+        {
+          "name": "键帽字符",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "字符字体、大小写布局与是否透光是否一致？"
+        },
+        {
+          "name": "指示灯与功能区",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "指示灯位置、旋钮或功能键的数量与位置是否对应？"
+        },
+        {
+          "name": "连接方式",
+          "level": "general",
+          "evidence": "both",
+          "check": "有线 / 2.4G / 蓝牙，接口形态（Type-C / Micro-USB）是否一致？"
+        }
+      ]
+    },
+    {
+      "id": "electronics.landline_phone",
+      "rule_id": "C-ELECTRONICS-LANDLINE",
+      "name": "座机 / 固定电话",
+      "aliases": [
+        "座机",
+        "固定电话",
+        "电话机",
+        "landline",
+        "landline phone",
+        "corded phone"
+      ],
+      "parent": "electronics",
+      "attributes": [
+        {
+          "name": "听筒造型",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "听筒的弧度、长度与话筒部位形态是否一致？"
+        },
+        {
+          "name": "按键布局",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "数字键排列方式、功能键数量与位置是否对应？"
+        },
+        {
+          "name": "显示屏",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是否有屏、屏幕位置与尺寸比例是否一致？"
+        },
+        {
+          "name": "机身轮廓",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "底座倾斜角度、天线形态与整体长宽比是否一致？"
+        }
+      ]
+    },
+    {
+      "id": "electronics.camera_bag",
+      "rule_id": "C-ELECTRONICS-CAMERA-BAG",
+      "name": "相机包 / 摄影包",
+      "aliases": [
+        "相机包",
+        "摄影包",
+        "camera bag",
+        "camera bags and cases"
+      ],
+      "parent": "electronics",
+      "attributes": [
+        {
+          "name": "外形结构",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "是单肩、双肩、腰包还是内胆包？整体轮廓与长宽比是否一致？"
+        },
+        {
+          "name": "隔层与开口",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "主开口形式（拉链 / 翻盖）、内部分隔数量与位置是否对应？"
+        },
+        {
+          "name": "挂点与附件",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "肩带挂点、三脚架绑带、侧袋的数量与位置是否一致？"
+        },
+        {
+          "name": "尺寸容量",
+          "level": "general",
+          "evidence": "both",
+          "check": "标注的可容纳器材与内径尺寸是否一致？"
+        }
+      ]
+    },
+    {
+      "id": "safety_gear",
+      "rule_id": "C-SAFETY-GEAR",
+      "name": "安全防护用品",
+      "aliases": [
+        "安全眼镜",
+        "护目镜",
+        "防护",
+        "safety glasses",
+        "goggles",
+        "first aid kit",
+        "急救包"
+      ],
+      "attributes": [
+        {
+          "name": "外形轮廓",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "镜框 / 包体的整体轮廓、长宽比与厚度是否一致？"
+        },
+        {
+          "name": "结构部件",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "镜腿、鼻梁、侧翼护片（或包体的分隔、提手）的数量与位置是否对应？"
+        },
+        {
+          "name": "标识与认证",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的认证标识（如 ANSI Z87.1、CE）与品牌印字位置是否一致？"
+        },
+        {
+          "name": "内容物清单",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "（适用于急救包）标注的内容物种类与件数是否一致？"
+        },
+        {
+          "name": "颜色与镀膜",
+          "level": "general",
+          "evidence": "image",
+          "check": "镜片颜色、镀膜类型或包体配色是否一致？"
+        }
+      ],
+      "ignorable": [
+        "佩戴模特",
+        "背景",
+        "包装陈列"
+      ]
+    },
+    {
+      "id": "kitchen_tools",
+      "rule_id": "C-KITCHEN-TOOLS",
+      "name": "厨房工具（切片器 / 小器具）",
+      "aliases": [
+        "切片器",
+        "厨房工具",
+        "food slicer",
+        "slicer",
+        "kitchen tool",
+        "刨刀"
+      ],
+      "attributes": [
+        {
+          "name": "刀片结构",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "刀片数量、排列间距与刃口方向是否一致？"
+        },
+        {
+          "name": "机身轮廓",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "整体形状、长宽比与厚度是否一致？"
+        },
+        {
+          "name": "手柄与护手",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "手柄形态、防滑结构、护手挡片的位置是否对应？"
+        },
+        {
+          "name": "刻度与标识",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "刻度线、品牌印字的位置与内容是否一致？"
+        },
+        {
+          "name": "材质",
+          "level": "general",
+          "evidence": "both",
+          "check": "不锈钢、塑料或竹木，标注是否一致？"
+        }
+      ],
+      "ignorable": [
+        "使用痕迹",
+        "食材道具",
+        "拍摄角度"
+      ]
+    },
+    {
+      "id": "jewelry",
+      "rule_id": "C-JEWELRY",
+      "name": "首饰（戒指 / 饰品）",
+      "aliases": [
+        "戒指",
+        "首饰",
+        "ring",
+        "rings",
+        "饰品",
+        "指环"
+      ],
+      "attributes": [
+        {
+          "name": "戒圈规格",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "戒圈宽度与厚度、是否有内弧设计是否一致？"
+        },
+        {
+          "name": "镶嵌方式",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "宝石 / 主石的形状、数量、爪镶或包镶的方式是否一致？"
+        },
+        {
+          "name": "表面处理",
+          "level": "decisive",
+          "evidence": "image",
+          "check": "亮面、拉丝、哑光或做旧处理是否一致？"
+        },
+        {
+          "name": "金属与印记",
+          "level": "decisive",
+          "evidence": "both",
+          "check": "可读的材质印记（925 / 14K / 钛）是否一致？"
+        },
+        {
+          "name": "指圈号",
+          "level": "general",
+          "evidence": "both",
+          "check": "标注的指圈号是否一致（属不可见属性，以文本为准）？"
+        }
+      ],
+      "ignorable": [
+        "手模",
+        "拍摄角度",
+        "首饰盒与陈列"
+      ]
+    }
+  ]
+}

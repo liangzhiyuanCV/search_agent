@@ -1,0 +1,18 @@
+# 原始数据（ABO 全量 3.6 GB，不随仓库分发，按 data/README.md 自行下载）
+data/raw/
+
+# 中间产物与模型输出（可由脚本重新生成）
+data/*/work/
+data/*/resized_*/
+data/*/outputs_*.jsonl
+data/*/traces_*.jsonl
+data/*/sft_*.jsonl
+data/samples/样本预览.html
+data/samples/subset_*.csv
+
+# 系统 / 编辑器
+.DS_Store
+__pycache__/
+*.pyc
+.idea/
+.vscode/

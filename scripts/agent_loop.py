@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""最小 agent loop：多轮工具调用 + trace 落盘。
+
+用法（必须用 python3.13，它带 Pillow）：
+    export DASHSCOPE_API_KEY=sk-xxx
+    python3.13 scripts/agent_loop.py eval_v0 --limit 3                       # 默认只装 crop_zoom，最多 3 轮工具
+    python3.13 scripts/agent_loop.py eval_v0 --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
+    python3.13 scripts/agent_loop.py eval_v0 --no-tools                       # 消融基线
+
+输出：data/<subset>/traces_<model>_<tag>.jsonl，每行一个 pair 的完整轨迹（含本次 tools / max_tool_rounds）。
+断点续跑：只跳过「parsed 非空」的行，失败的会重试。
+
+可插拔工具：见 TOOL_REGISTRY。新增工具只需写一个 handler 并登记，然后在 --tools 里加上名字。
+刻意不做的事：并发、重试策略、schema 深度校验、缓存命中统计。
+"""
+import argparse, base64, io, json, os, sys, time, urllib.request, urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from run_eval import load_system_prompt, ROOT, DATA, API  # 复用，不重复实现
+import category_rules
+
+from PIL import Image
+
+ORIG_DIR = "images_original"
+MAX_SIDE = 1024  # 送模型的最大边长
+
+DEFAULT_TOOLS = ["crop_zoom"]   # 默认只装切图工具
+DEFAULT_MAX_TOOL_ROUNDS = 3     # 默认最多 3 轮工具调用
+
+
+# ---------- 图片台账 ----------
+
+class ImageBook:
+    """编号 -> 本地路径。送模型前统一缩到 MAX_SIDE。"""
+
+    def __init__(self, base_dir, work_subdir=None):
+        self.base_dir = base_dir
+        self.paths = {}
+        self.embed = True  # False 时 data_url 只返回 img:<id> 引用，供 SFT 数据落盘用
+        self.work = os.path.join(base_dir, "work", work_subdir) if work_subdir else os.path.join(base_dir, "work")
+        os.makedirs(self.work, exist_ok=True)
+        self._seq = 0
+
+    def add(self, img_id, path):
+        self.paths[img_id] = path
+        return img_id
+
+    def new_id(self, prefix):
+        self._seq += 1
+        return f"{prefix}{self._seq}"
+
+    def get(self, img_id):
+        p = self.paths.get(str(img_id).strip().upper())
+        if not p or not os.path.exists(p):
+            return None
+        return p
+
+    def put(self, img_id, im):
+        p = os.path.join(self.work, f"{img_id}.jpg")
+        im.convert("RGB").save(p, quality=92)
+        self.paths[img_id] = p
+        return p
+
+    def data_url(self, img_id):
+        p = self.get(img_id)
+        if not p:
+            return None
+        if not self.embed:
+            return f"img:{img_id}"
+        im = Image.open(p)
+        if max(im.size) > MAX_SIDE:
+            im.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=90)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+# ---------- 工具实现 ----------
+
+def tool_crop_zoom(book, a):
+    p = book.get(a["image_id"])
+    if not p:
+        return "失败：找不到图片编号 " + str(a.get("image_id")), None
+    im = Image.open(p).convert("RGB")
+    W, H = im.size
+    x, y = float(a["x"]), float(a["y"])
+    w, h = float(a["w"]), float(a["h"])
+    if w <= 0 or h <= 0:
+        return "失败：w/h 必须大于 0", None
+    box = (int(x * W), int(y * H), int((x + w) * W), int((y + h) * H))
+    box = (max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3]))
+    if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+        return "失败：裁剪区域太小", None
+    im = im.crop(box)
+    zoom = float(a.get("zoom", 2) or 2)
+    if zoom > 1:
+        tw = min(int(im.width * zoom), MAX_SIDE)
+        th = int(im.height * tw / im.width)
+        im = im.resize((tw, th), Image.LANCZOS)
+    nid = book.new_id("Z")
+    book.put(nid, im)
+    return f"已裁剪，新图片编号 {nid}（原图 {W}x{H} 的 {box} 区域）", nid
+
+
+def tool_compose_compare(book, a):
+    pa, pb = book.get(a["image_id_a"]), book.get(a["image_id_b"])
+    if not pa or not pb:
+        return "失败：图片编号不存在", None
+    ia, ib = Image.open(pa).convert("RGB"), Image.open(pb).convert("RGB")
+    H = min(768, ia.height, ib.height)
+    ia = ia.resize((max(1, int(ia.width * H / ia.height)), H), Image.LANCZOS)
+    ib = ib.resize((max(1, int(ib.width * H / ib.height)), H), Image.LANCZOS)
+    gap = 8
+    canvas = Image.new("RGB", (ia.width + gap + ib.width, H), "white")
+    canvas.paste(ia, (0, 0))
+    canvas.paste(ib, (ia.width + gap, 0))
+    nid = book.new_id("P")
+    book.put(nid, canvas)
+    note = (f"{a['image_id_a']} 在左，{a['image_id_b']} 在右，已缩放到等高 {H}px。"
+            "绝对尺寸差异不再保留，不能据此判断大小。")
+    return note, nid
+
+
+def tool_lookup_category_rules(book, a):
+    res = category_rules.lookup(str(a.get("query", "")))
+    return category_rules.render_text(res), None
+
+
+# ---------- 可插拔工具注册表 ----------
+# 每个工具三项：spec（给模型的 JSON Schema）、guide（写进 system prompt 的使用提示）、handler(book, args) -> (文本, 新图编号或 None)。
+# 所有 handler 统一签名 (book, args)，方便按名字直接查表调用。
+
+TOOL_REGISTRY = {
+    "crop_zoom": {
+        "spec": {
+            "type": "function",
+            "function": {
+                "name": "crop_zoom",
+                "description": "从指定图片裁出一块区域并放大，返回新图片编号。用于看清细节。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "image_id": {"type": "string", "description": "图片编号，如 S / M / V1"},
+                        "x": {"type": "number", "description": "裁剪框左上角横坐标，0~1 的比例"},
+                        "y": {"type": "number", "description": "裁剪框左上角纵坐标，0~1 的比例"},
+                        "w": {"type": "number", "description": "裁剪框宽度，0~1 的比例"},
+                        "h": {"type": "number", "description": "裁剪框高度，0~1 的比例"},
+                        "zoom": {"type": "number", "description": "放大倍数，1~4，默认 2"},
+                    },
+                    "required": ["image_id", "x", "y", "w", "h"],
+                },
+            },
+        },
+        "guide": "- 需要看清细节（材质、接口、文字、花纹）时用 crop_zoom，可以连续用，每次放大一块区域。",
+        "handler": tool_crop_zoom,
+    },
+    "compose_compare": {
+        "spec": {
+            "type": "function",
+            "function": {
+                "name": "compose_compare",
+                "description": "把两张图等比缩放到同一高度后左右并排，返回新图片编号。只用于对比结构、版型、轮廓。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "image_id_a": {"type": "string"},
+                        "image_id_b": {"type": "string"},
+                    },
+                    "required": ["image_id_a", "image_id_b"],
+                },
+            },
+        },
+        "guide": "- 需要对比结构/版型/轮廓时用 compose_compare，把两张图并排。",
+        "handler": tool_compose_compare,
+    },
+    "lookup_category_rules": {
+        "spec": {
+            "type": "function",
+            "function": {
+                "name": "lookup_category_rules",
+                "description": "按类目名查该看哪些属性、各自重要程度。只返回规则，不返回判定结论。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string", "description": "类目名，如 运动鞋 / 马克杯"}},
+                    "required": ["query"],
+                },
+            },
+        },
+        "guide": "- 不确定这个类目该比哪些属性时，用 lookup_category_rules 查。",
+        "handler": tool_lookup_category_rules,
+    },
+}
+
+
+def parse_tool_names(text):
+    """'crop_zoom,lookup_category_rules' -> ['crop_zoom', 'lookup_category_rules']；未知名字直接报错。"""
+    names = [n.strip() for n in (text or "").split(",") if n.strip()]
+    unknown = [n for n in names if n not in TOOL_REGISTRY]
+    if unknown:
+        raise ValueError(f"未知工具 {unknown}，可用：{', '.join(TOOL_REGISTRY)}")
+    return names
+
+
+def tool_specs(names):
+    return [TOOL_REGISTRY[n]["spec"] for n in names]
+
+
+def tool_guide(names, max_tool_rounds):
+    """按已装工具生成 system prompt 里的「工具使用」段。工具集变了，提示随之变，保证训练/推理一致。"""
+    if not names:
+        return ""
+    lines = [f"- {TOOL_REGISTRY[n]['guide']}" for n in names]
+    return ("\n\n## 工具使用\n"
+            "你可以调用工具取证，但**不是必须**。图片已经按【S】搜索图、【M】商品主图、【V1..V4】轮播图的编号给你了。\n"
+            + "\n".join(lines) +
+            f"\n工具调用最多 {max_tool_rounds} 轮。拿到足够证据就直接输出最终 JSON，不要为了用工具而用工具。")
+
+
+def run_tool(name, args, book):
+    entry = TOOL_REGISTRY.get(name)
+    if not entry:
+        return f"失败：未知工具 {name}", None
+    try:
+        return entry["handler"](book, args)
+    except Exception as e:
+        return f"失败：{type(e).__name__}: {e}", None
+
+
+# ---------- 消息构造 ----------
+
+def resolve(rel, base_dir):
+    name = os.path.basename(rel)
+    orig = os.path.join(base_dir, ORIG_DIR, name)
+    return orig if os.path.exists(orig) else os.path.join(base_dir, rel)
+
+
+def append_tool_result(messages, book, tool_call_id, text, new_image_id):
+    """把一次工具调用结果回注到 messages。推理与 SFT 数据构造必须共用这一段，保证序列化一致。"""
+    messages.append({"role": "tool", "tool_call_id": tool_call_id, "content": text})
+    if new_image_id:  # 图片型结果必须回注为 user 消息，tool role 放不了图
+        messages.append({"role": "user", "content": [
+            {"type": "text", "text": f"【{new_image_id}】{text}"},
+            {"type": "image_url", "image_url": {"url": book.data_url(new_image_id)}}]})
+
+
+def seed_images(item, base_dir, book):
+    """把输入图登记到台账并编号：S 搜索图、M 主图、V1..V4 轮播图。推理与 SFT 构造共用。"""
+    prod = item["product"]
+    book.add("S", resolve(item["search_image"], base_dir))
+    book.add("M", resolve(prod["main_image"], base_dir))
+    for i, c in enumerate(prod.get("carousel_images", [])[:4], 1):
+        book.add(f"V{i}", resolve(c, base_dir))
+    return ["S", "M"] + [f"V{i}" for i in range(1, min(len(prod.get("carousel_images", [])), 4) + 1)]
+
+
+def build_user_content(item, base_dir, book):
+    """把输入拼成带编号的图文消息；返回 (content, 标签清单)。"""
+    seed_images(item, base_dir, book)
+    content, labels = [], []
+
+    def push(iid, extra=""):
+        labels.append(iid)
+        content.append({"type": "text", "text": f"【{iid}】{extra}"})
+        content.append({"type": "image_url", "image_url": {"url": book.data_url(iid)}})
+
+    push("S", "搜索图")
+    prod = item["product"]
+    push("M", f"商品主图｜标题：{prod['title']}")
+    for i in range(1, min(len(prod.get("carousel_images", [])), 4) + 1):
+        push(f"V{i}", f"轮播图 {i}")
+    tail = "bbox：" + json.dumps(item.get("bbox"))
+    if prod.get("skus"):
+        tail += "\n【SKU 信息】" + json.dumps(prod["skus"], ensure_ascii=False)
+    tail += ("\n\n请按输出 Schema 输出一个 JSON 对象，必须包含全部顶层字段：label, abstain_reason, spec_version, "
+             "subject, subject_judgement, category_rule_hit, rule_refs, attribute_checklist, conflicts, "
+             "unverified, sku_match, rationale。属性比对过程写入 attribute_checklist，不要写进 rationale。")
+    content.append({"type": "text", "text": tail})
+    return content
+
+
+# ---------- API ----------
+
+def call_api(key, model, messages, tools=None):
+    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096,
+               "enable_thinking": False}
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+    else:
+        payload["response_format"] = {"type": "json_object"}
+    req = urllib.request.Request(API, data=json.dumps(payload).encode(),
+                                 headers={"Authorization": f"Bearer {key}",
+                                          "Content-Type": "application/json"})
+    for i in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode()[:500]
+            if e.code in (429, 500, 502, 503) and i < 2:
+                time.sleep(3 * (i + 1))
+                continue
+            raise RuntimeError(f"HTTP {e.code}: {body}")
+
+
+def extract_json(text):
+    if not text:
+        return None
+    t = text.strip()
+    s, e = t.find("{"), t.rfind("}")
+    if s == -1 or e == -1:
+        return None
+    try:
+        return json.loads(t[s:e + 1])
+    except json.JSONDecodeError:
+        return None
+
+
+# ---------- 主循环 ----------
+
+def run_one(item, base_dir, key, model, system_prompt, tool_names, max_tool_rounds, max_calls):
+    """tool_names 为空 = 不挂工具。max_tool_rounds = 允许带 tool_calls 的 assistant 轮数；
+    最后一轮不挂工具，模型必须直接给结论。"""
+    book = ImageBook(base_dir, item["pair_id"])
+    messages = [{"role": "system", "content": system_prompt},
+                {"role": "user", "content": build_user_content(item, base_dir, book)}]
+    trace = {"pair_id": item["pair_id"], "turns": [], "parsed": None,
+             "images_sent": len(book.paths),
+             "config": {"tools": tool_names, "max_tool_rounds": max_tool_rounds}}
+    t0 = time.time()
+    n_calls = 0
+    parsed = None
+
+    for turn in range(max_tool_rounds + 1):
+        tools = tool_specs(tool_names) if (tool_names and turn < max_tool_rounds and n_calls < max_calls) else None
+        resp = call_api(key, model, messages, tools)
+        msg = resp["choices"][0]["message"]
+        messages.append({"role": "assistant",
+                         "content": msg.get("content"),
+                         **({"tool_calls": msg["tool_calls"]} if msg.get("tool_calls") else {})})
+        trace["turns"].append({"turn": turn, "content": msg.get("content"),
+                               "tools": [tc["function"]["name"] for tc in (msg.get("tool_calls") or [])],
+                               "usage": resp.get("usage")})
+
+        if not msg.get("tool_calls"):
+            parsed = extract_json(msg.get("content"))
+            break
+
+        for tc in msg["tool_calls"]:
+            try:
+                args = json.loads(tc["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            t1 = time.time()
+            text, new_id = run_tool(tc["function"]["name"], args, book)
+            n_calls += 1
+            trace["turns"][-1].setdefault("tool_results", []).append(
+                {"name": tc["function"]["name"], "args": args, "ok": not text.startswith("失败"),
+                 "new_image": new_id, "latency_s": round(time.time() - t1, 2)})
+            append_tool_result(messages, book, tc["id"], text, new_id)
+
+    # 轮数用完仍没拿到合法 JSON：不带工具再要一次
+    if parsed is None:
+        messages.append({"role": "user", "content": "工具轮数已用完。请基于已有证据直接输出最终 JSON。"})
+        resp = call_api(key, model, messages, None)
+        msg = resp["choices"][0]["message"]
+        trace["turns"].append({"turn": "final", "content": msg.get("content"),
+                               "tools": [], "usage": resp.get("usage")})
+        parsed = extract_json(msg.get("content"))
+
+    trace["parsed"] = parsed
+    trace["label"] = (parsed or {}).get("label")
+    trace["tool_calls"] = n_calls
+    trace["images_sent"] = len(book.paths)
+    trace["latency_s"] = round(time.time() - t0, 1)
+    return trace
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("subset", help="data/ 下的测试集目录名，如 eval_v0")
+    ap.add_argument("--model", default="qwen3.5-35b-a3b")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--tools", default=",".join(DEFAULT_TOOLS),
+                    help="逗号分隔的工具名；可选：" + ",".join(TOOL_REGISTRY))
+    ap.add_argument("--max-tool-rounds", type=int, default=DEFAULT_MAX_TOOL_ROUNDS,
+                    help="单个样本最多几轮工具调用")
+    ap.add_argument("--max-calls", type=int, default=8, help="单个样本最多几次工具调用（安全上限）")
+    ap.add_argument("--no-tools", action="store_true", help="消融基线：不挂任何工具")
+    ap.add_argument("--out-tag", default="")
+    args = ap.parse_args()
+
+    key = os.environ.get("DASHSCOPE_API_KEY")
+    if not key:
+        sys.exit("请先 export DASHSCOPE_API_KEY")
+
+    try:
+        tool_names = [] if args.no_tools else parse_tool_names(args.tools)
+    except ValueError as e:
+        sys.exit(str(e))
+
+    base_dir = os.path.join(DATA, args.subset)
+    items = [json.loads(l) for l in open(os.path.join(base_dir, "agent_inputs.jsonl"), encoding="utf-8")]
+    if args.limit:
+        items = items[: args.limit]
+
+    tag = args.out_tag or ("notools" if not tool_names else "loop-" + "+".join(tool_names) + f"-r{args.max_tool_rounds}")
+    out_path = os.path.join(base_dir, f"traces_{args.model}_{tag}.jsonl")
+
+    done = set()
+    if os.path.exists(out_path):
+        for l in open(out_path, encoding="utf-8"):
+            try:
+                rec = json.loads(l)
+                if rec.get("parsed"):  # 只有真拿到结果的才算完成，失败的重跑
+                    done.add(rec["pair_id"])
+            except Exception:
+                pass
+
+    system_prompt = load_system_prompt() + tool_guide(tool_names, args.max_tool_rounds)
+    n_ok = n_bad = 0
+    with open(out_path, "a", encoding="utf-8") as fout:
+        for idx, item in enumerate(items, 1):
+            if item["pair_id"] in done:
+                continue
+            tag_s = f"[{idx}/{len(items)}] {item['pair_id']}"
+            try:
+                tr = run_one(item, base_dir, key, args.model, system_prompt,
+                             tool_names, args.max_tool_rounds, args.max_calls)
+            except Exception as e:
+                print(f"{tag_s} 失败：{e}")
+                fout.write(json.dumps({"pair_id": item["pair_id"], "error": str(e)},
+                                      ensure_ascii=False) + "\n")
+                fout.flush()
+                n_bad += 1
+                continue
+            fout.write(json.dumps(tr, ensure_ascii=False) + "\n")
+            fout.flush()
+            if tr["parsed"] is None:
+                n_bad += 1
+                print(f"{tag_s} 未拿到合法 JSON（工具 {tr['tool_calls']} 次，{tr['latency_s']}s）")
+            else:
+                n_ok += 1
+                print(f"{tag_s} label={tr['label']} 工具 {tr['tool_calls']} 次 "
+                      f"图 {tr['images_sent']} 张 {tr['latency_s']}s")
+    print(f"\n完成：合法 {n_ok}，失败 {n_bad} → {out_path}")
+
+
+if __name__ == "__main__":
+    main()
