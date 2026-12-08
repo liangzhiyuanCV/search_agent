@@ -1,14 +1,19 @@
-# 原始数据（ABO 全量 3.6 GB，不随仓库分发，按 data/README.md 自行下载）
+# 本地完整数据与中间产物（不随仓库分发）
 data/raw/
+data/samples/
+data/eval_v0/
 
-# 中间产物与模型输出（可由脚本重新生成）
+# 运行时生成
 data/*/work/
 data/*/resized_*/
 data/*/outputs_*.jsonl
 data/*/traces_*.jsonl
 data/*/sft_*.jsonl
-data/samples/样本预览.html
-data/samples/subset_*.csv
+
+# 本地工具：数据下载、预览勾选（不随仓库分发）
+scripts/download_originals.py
+scripts/make_preview.py
+scripts/materialize_subset.py
 
 # 系统 / 编辑器
 .DS_Store

@@ -15,42 +15,37 @@
 │   ├── sft_sample.jsonl      反推生成的 SFT 训练样本（含 messages / loss_mask / image_map）
 │   └── trace_sample.jsonl    带工具的推理轨迹（含每轮工具调用与 token）
 ├── data/                     数据
-│   ├── README.md             数据说明（来源、许可、阻塞项）
-│   ├── raw/                  原始数据：ABO 元数据与图片（3.5 GB）、MEP-3M 标注样本
-│   ├── samples/              655 组候选配对清单 + 可勾选的预览页
-│   └── eval_v0/              最小测试集（20 组）：manifest / images / agent_inputs / gold_template / 模型输出
+│   ├── eval_demo/            最小可运行验证集：1 组配对、5 张 ABO 原图、金标
+│   └── rules/                类目属性规则库（18 类目 / 83 属性）+ 说明
 └── scripts/                  代码
-    ├── build_pairs.py        从 ABO 构造配对清单
-    ├── make_preview.py       生成可勾选的 HTML 预览页
-    ├── materialize_subset.py 把勾选导出的 CSV 物化成独立数据集
-    ├── build_testset.py      生成 Agent 输入（jsonl）与人工标注模板
-    ├── run_eval.py           单次多模态调用批量评测（无工具循环）
-    ├── agent_loop.py         最小 agent loop：可插拔工具（默认只装 crop_zoom）+ 最多 3 轮工具调用 + trace 落盘（需 python3.13）
+    ├── agent_loop.py         最小 agent loop：可插拔工具（默认只装 crop_zoom）+ 最多 3 轮工具调用 + trace 落盘（需 python3.13 + Pillow）
     ├── sft_translate.py      三步翻译：强模型 + 金标 → 校验过的工具轨迹 → SFT 样本（需 python3.13）
-    ├── split_stats.py        配对集与 ABO 的分层统计，为训练/测试切分提供依据
-    └── category_rules.py     类目规则查询工具（纯标准库）
+    ├── run_eval.py           单次多模态调用批量评测（无工具循环）
+    ├── category_rules.py     类目规则查询工具（纯标准库）
+    ├── build_pairs.py        从 ABO 元数据构造配对清单
+    ├── build_testset.py      由配对清单生成 Agent 输入（jsonl）与金标模板
+    └── split_stats.py        配对集与 ABO 的分层统计，为训练/测试切分提供依据
 ```
+
+完整数据（ABO 原始数据 3.6 GB、655 组候选配对、20 组测试集 eval_v0）以及数据下载 / 预览勾选脚本不随仓库分发，见 `data/README.md`。
 
 ## 快速开始
 
+依赖：Python 3.12+ 与 Pillow；[阿里云百炼](https://bailian.console.aliyun.com/) 的 API Key。
+
 ```bash
-cd ~/Documents/电商图搜Agent
+git clone git@github.com:liangzhiyuanCV/search_agent.git
+cd search_agent
+export DASHSCOPE_API_KEY=sk-xxx                 # 只走环境变量，不要写进代码
 
-# 1) 浏览数据并勾选子集（本地打开）
-open data/samples/样本预览.html            # 勾选后导出 subset_xxx.csv 到下载目录
-
-# 2) 物化为独立数据集
-python3 scripts/materialize_subset.py ~/Downloads/subset_xxx.csv
-python3 scripts/build_testset.py xxx        # 生成 data/xxx/agent_inputs.jsonl + gold_template.csv
-
-# 3) 标注金标后跑评测
-export DASHSCOPE_API_KEY=sk-xxx             # 百炼 API Key，不要写进代码
-python3 scripts/run_eval.py xxx                                 # 单次调用（学生默认 qwen3.5-35b-a3b）
-python3.13 scripts/agent_loop.py xxx --limit 3                    # 带工具的 loop：默认只装 crop_zoom，最多 3 轮
-python3.13 scripts/agent_loop.py xxx --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
-python3.13 scripts/agent_loop.py xxx --no-tools                   # 消融基线
-python3.13 scripts/sft_translate.py xxx                         # 用金标反推 SFT 轨迹（teacher 默认 qwen3.8-27b；--tools / --max-tool-rounds 与 loop 对齐）
+python3.13 scripts/agent_loop.py eval_demo      # 带工具的 loop：默认只装 crop_zoom，最多 3 轮
+python3.13 scripts/agent_loop.py eval_demo --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
+python3.13 scripts/agent_loop.py eval_demo --no-tools                       # 消融基线
+python3.13 scripts/sft_translate.py eval_demo    # 用金标反推 SFT 轨迹（teacher 默认 qwen3.8-27b；--tools / --max-tool-rounds 与 loop 对齐）
+python3 scripts/run_eval.py eval_demo            # 单次调用（学生默认 qwen3.5-35b-a3b）
 ```
+
+`agent_inputs.jsonl` 的每一行是一组输入：搜索图、商品主图、最多 4 张轮播图、标题、可选 SKU；图片路径相对测试集目录。换成你自己的数据只需按同样格式准备该文件。
 
 ## 当前状态（2026-12-09）
 

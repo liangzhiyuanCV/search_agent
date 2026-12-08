@@ -1,41 +1,43 @@
 # 数据说明
 
-更新日期：2026-12-03
-本目录是项目数据根目录；清单中的图片路径均相对本目录。
+## 仓库内包含
 
-## 目录
+| 路径 | 内容 | 来源 / 许可 |
+|---|---|---|
+| `eval_demo/` | 最小可运行验证集：1 组配对（搜索图 + 商品主图 + 3 张轮播图）、金标、清单，见其 README | 图片来自 Amazon Berkeley Objects，CC BY 4.0 |
+| `rules/category_rules.json` | 类目属性规则库：18 个类目 / 83 条属性，由 `scripts/category_rules.py` 读取 | 本项目编写，可自由修改 |
+| `rules/README.md` | 规则库结构、写作规范、与判定规范的关系 | 本项目 |
 
-| 路径 | 内容 | 体积 | 来源 / 许可 |
-|---|---|---|---|
-| `raw/abo/listings/metadata/` | ABO 商品元数据，147,127 条 listing（多语言标题、品牌、颜色、材质、型号、product_type），16 个 json.gz 分片 | 83 MB | Amazon Berkeley Objects，CC BY 4.0（可商用） |
-| `raw/abo-images/images/small/` | ABO 商品小图 398,212 张（最长边 256px），`metadata/images.csv.gz` 为 image_id → 路径映射 | 3.5 GB | 同上 |
-| `raw/mep-3m/` | MEP-3M 中文标注样本 1,000 条（三级类目、标题、OCR）+ 599 类目层级表 | <1 MB | MEP-3M，非商用 |
-| `samples/abo_pairs.csv` | 从 ABO 构造的 655 组候选配对（same_listing 300 / same_type 275 / cross_type 80） | 252 KB | 由 `scripts/build_pairs.py` 生成 |
-| `samples/样本预览.html` | 可勾选的预览页，勾选后导出子集 CSV | 420 KB | 由 `scripts/make_preview.py` 生成 |
-| `samples/subset_eval_v0.csv` | 首次勾选导出的原始 CSV（路径为整理前的旧格式，仅留档） | — | — |
-| `eval_v0/` | 最小测试集 20 组，详见其 README | 1 MB | — |
+## 不随仓库分发
 
-## 重新生成
+完整数据体量大，按需自行下载：
 
-```bash
-cd data
-python3 ../scripts/build_pairs.py --metadata-dir raw/abo/listings/metadata --image-root raw/abo-images \
-    --out samples/abo_pairs.csv --num-same-listing 300 --num-same-type 300 --num-cross-type 100
-cd .. && python3 scripts/make_preview.py
+| 数据 | 体积 | 获取方式 |
+|---|---|---|
+| ABO 商品元数据（147,702 条 listing） | 83 MB | `https://amazon-berkeley-objects.s3.amazonaws.com/archives/amazon_berkeley_objects.tar.gz` |
+| ABO 商品小图（398,212 张，最长边 256px） | 3.3 GB | `https://amazon-berkeley-objects.s3.amazonaws.com/archives/amazon_berkeley_objects_images_small.tar.gz` |
+| ABO 原图（按需单张拉取） | 单张 0.1–1 MB | `https://amazon-berkeley-objects.s3.amazonaws.com/images/original/<hash 前两位>/<3dhash>.jpg` |
+
+ABO 遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，版权归 Amazon，再分发须保留署名。
+
+## 用自己的数据
+
+任何测试集目录只要包含以下文件即可被脚本直接使用：
+
+```
+<name>/
+├── agent_inputs.jsonl     每行一组输入，图片路径相对本目录
+└── gold_template.csv      pair_id, relation, gold_label, conflict_attributes, ...
 ```
 
-## 未能下载的数据
+`agent_inputs.jsonl` 单行格式：
 
-| 数据 | 阻塞原因 | 解决方式 |
-|---|---|---|
-| Shopee Product Matching（同款分组，最贴合任务） | Kaggle 需登录并接受竞赛规则 | 提供 Kaggle API Token 或浏览器登录后下载 |
-| Products-10K（京东 SKU 级，含商家图 + 用户实拍图） | OneDrive 不可达；Kaggle 需登录 | 手动下载后放入 `raw/` |
-| MEP-3M 全量图片（67 GB） | 百度网盘 + 提取码；体积超本机空间 | 外接硬盘或云主机 |
-| Retail-786k / DeepFashion2 / Street2Shop | Zenodo / Google Drive 不可达 | 换网络环境 |
+```json
+{"pair_id": "demo_00001", "search_image": "images/a.jpg", "bbox": null,
+ "product": {"title": "商品标题", "main_image": "images/b.jpg",
+             "carousel_images": ["images/c.jpg"], "skus": []}}
+```
 
-本机磁盘可用约 9 GB，全量数据集无法存放。
+## 数据集局限
 
-## 注意
-
-- ABO 为英文商品、白底棚拍图，只能验证流程与属性比对逻辑，不代表线上「用户实拍 vs 商品主图」分布。
-- 无 SKU 图文结构，规范 G3 无法在现有数据上验证，需业务方取数。
+ABO 为英文商品、白底棚拍图，只能验证流程与属性比对逻辑，不代表线上「用户实拍 vs 商品主图」的分布。

@@ -1,0 +1,2 @@
+pair_id,relation,label_hint,gold_label,conflict_attributes,rationale,annotator
+abo_00002,same_listing,2,2,,same_listing：搜索图与商品图取自同一 listing，属性完全一致,
