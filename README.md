@@ -43,7 +43,12 @@ python3.13 scripts/agent_loop.py eval_demo --tools crop_zoom,lookup_category_rul
 python3.13 scripts/agent_loop.py eval_demo --no-tools                       # 消融基线
 python3.13 scripts/sft_translate.py eval_demo    # 用金标反推 SFT 轨迹（teacher 默认 qwen3.8-27b；--tools / --max-tool-rounds 与 loop 对齐）
 python3 scripts/run_eval.py eval_demo            # 单次调用（学生默认 qwen3.5-35b-a3b）
+
+# 便于阅读：给 agent_loop.py 或 sft_translate.py 加 --pretty，会在 .jsonl 旁边另写一份同名 .json
+python3.13 scripts/agent_loop.py eval_demo --pretty
 ```
+
+`agent_loop.py` 和 `sft_translate.py` 的结果默认写成 `.jsonl`（每行一条记录，供训练、评测和断点续跑使用）。加 `--pretty` 后额外输出一份带缩进的 `.json`，其中模型输出里内嵌的 JSON 字符串已展开，只供阅读，不用于训练。
 
 `agent_inputs.jsonl` 的每一行是一组输入：搜索图、商品主图、最多 4 张轮播图、标题、可选 SKU；图片路径相对测试集目录。换成你自己的数据只需按同样格式准备该文件。
 

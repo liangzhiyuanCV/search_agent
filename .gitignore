@@ -8,7 +8,9 @@ data/*/work/
 data/*/resized_*/
 data/*/outputs_*.jsonl
 data/*/traces_*.jsonl
+data/*/traces_*.json
 data/*/sft_*.jsonl
+data/*/sft_*.json
 
 # 本地工具：数据下载、预览勾选（不随仓库分发）
 scripts/download_originals.py

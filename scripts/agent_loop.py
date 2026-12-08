@@ -6,9 +6,11 @@
     python3.13 scripts/agent_loop.py eval_v0 --limit 3                       # 默认只装 crop_zoom，最多 3 轮工具
     python3.13 scripts/agent_loop.py eval_v0 --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
     python3.13 scripts/agent_loop.py eval_v0 --no-tools                       # 消融基线
+    python3.13 scripts/agent_loop.py eval_v0 --pretty                         # 额外输出带缩进的 .json，便于阅读
 
 输出：data/<subset>/traces_<model>_<tag>.jsonl，每行一个 pair 的完整轨迹（含本次 tools / max_tool_rounds）。
 断点续跑：只跳过「parsed 非空」的行，失败的会重试。
+--pretty 另写同名 .json（带缩进的 JSON 数组，模型输出里内嵌的 JSON 字符串已展开），只供阅读。
 
 可插拔工具：见 TOOL_REGISTRY。新增工具只需写一个 handler 并登记，然后在 --tools 里加上名字。
 刻意不做的事：并发、重试策略、schema 深度校验、缓存命中统计。
@@ -26,6 +28,44 @@ MAX_SIDE = 1024  # 送模型的最大边长
 
 DEFAULT_TOOLS = ["crop_zoom"]   # 默认只装切图工具
 DEFAULT_MAX_TOOL_ROUNDS = 3     # 默认最多 3 轮工具调用
+
+
+def read_records(path):
+    """读出输出文件里已有的记录（断点续跑用）。"""
+    records = []
+    if os.path.exists(path):
+        for l in open(path, encoding="utf-8"):
+            try:
+                records.append(json.loads(l))
+            except Exception:
+                pass
+    return records
+
+
+def expand_embedded_json(value):
+    """把模型输出的、以字符串形式嵌套的 JSON（工具参数、最终判定）展开成结构，便于阅读。"""
+    if isinstance(value, str):
+        s = value.strip()
+        if s[:1] in "[{" and s[-1:] in "]}":
+            try:
+                return expand_embedded_json(json.loads(s))
+            except ValueError:
+                pass
+        return value
+    if isinstance(value, list):
+        return [expand_embedded_json(v) for v in value]
+    if isinstance(value, dict):
+        return {k: expand_embedded_json(v) for k, v in value.items()}
+    return value
+
+
+def dump_pretty(jsonl_path, records):
+    """--pretty：把全部记录整份重写成带缩进的 JSON 数组，只供阅读；训练和续跑仍以 .jsonl 为准。"""
+    path = jsonl_path[:-len(".jsonl")] + ".json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump([expand_embedded_json(r) for r in records], f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return path
 
 
 # ---------- 图片台账 ----------
@@ -388,6 +428,8 @@ def main():
     ap.add_argument("--max-calls", type=int, default=8, help="单个样本最多几次工具调用（安全上限）")
     ap.add_argument("--no-tools", action="store_true", help="消融基线：不挂任何工具")
     ap.add_argument("--out-tag", default="")
+    ap.add_argument("--pretty", action="store_true",
+                    help="额外输出同名 .json（带缩进的 JSON 数组，内嵌 JSON 已展开），只供阅读")
     args = ap.parse_args()
 
     key = os.environ.get("DASHSCOPE_API_KEY")
@@ -407,15 +449,9 @@ def main():
     tag = args.out_tag or ("notools" if not tool_names else "loop-" + "+".join(tool_names) + f"-r{args.max_tool_rounds}")
     out_path = os.path.join(base_dir, f"traces_{args.model}_{tag}.jsonl")
 
-    done = set()
-    if os.path.exists(out_path):
-        for l in open(out_path, encoding="utf-8"):
-            try:
-                rec = json.loads(l)
-                if rec.get("parsed"):  # 只有真拿到结果的才算完成，失败的重跑
-                    done.add(rec["pair_id"])
-            except Exception:
-                pass
+    records = read_records(out_path)
+    done = {r["pair_id"] for r in records if r.get("parsed")}  # 只有真拿到结果的才算完成，失败的重跑
+    pretty_path = dump_pretty(out_path, records) if args.pretty else None
 
     system_prompt = load_system_prompt() + tool_guide(tool_names, args.max_tool_rounds)
     n_ok = n_bad = 0
@@ -429,14 +465,13 @@ def main():
                              tool_names, args.max_tool_rounds, args.max_calls)
             except Exception as e:
                 print(f"{tag_s} 失败：{e}")
-                fout.write(json.dumps({"pair_id": item["pair_id"], "error": str(e)},
-                                      ensure_ascii=False) + "\n")
-                fout.flush()
-                n_bad += 1
-                continue
+                tr = {"pair_id": item["pair_id"], "error": str(e)}
+            records.append(tr)
             fout.write(json.dumps(tr, ensure_ascii=False) + "\n")
             fout.flush()
-            if tr["parsed"] is None:
+            if args.pretty:
+                dump_pretty(out_path, records)
+            if tr.get("error") is not None:
                 n_bad += 1
                 print(f"{tag_s} 未拿到合法 JSON（工具 {tr['tool_calls']} 次，{tr['latency_s']}s）")
             else:
@@ -444,6 +479,8 @@ def main():
                 print(f"{tag_s} label={tr['label']} 工具 {tr['tool_calls']} 次 "
                       f"图 {tr['images_sent']} 张 {tr['latency_s']}s")
     print(f"\n完成：合法 {n_ok}，失败 {n_bad} → {out_path}")
+    if pretty_path:
+        print(f"便于阅读的版本 → {pretty_path}")
 
 
 if __name__ == "__main__":
