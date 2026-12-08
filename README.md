@@ -12,8 +12,8 @@
 │   ├── 电商图搜Agent执行Prompt.md    Agent 运行指令 + 输入/输出 Schema
 │   ├── 电商图搜Agent数据集调研报告.md 开源数据集调研
 ├── examples/                 示例输出（各 1 条）
-│   ├── sft_sample.jsonl      反推生成的 SFT 训练样本（含 messages / loss_mask / image_map）
-│   └── trace_sample.jsonl    带工具的推理轨迹（含每轮工具调用与 token）
+│   ├── sft_sample.json        反推生成的 SFT 训练样本（含 messages / loss_mask / image_map）
+│   └── trace_sample.json      带工具的推理轨迹（含每轮工具调用与 token）
 ├── data/                     数据
 │   ├── eval_demo/            最小可运行验证集：1 组配对、5 张 ABO 原图、金标
 │   └── rules/                类目属性规则库（18 类目 / 83 属性）+ 说明
