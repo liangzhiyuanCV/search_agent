@@ -12,7 +12,8 @@
     第 4 步  通过校验的，拼成与 agent_loop 推理时逐字一致的消息序列，带 loss mask。
 
 用法（必须用 python3.13）：
-    export DASHSCOPE_API_KEY=sk-xxx
+    export LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1   # 任意 OpenAI 兼容端点，可省略
+    export LLM_API_KEY=sk-xxx
     python3.13 scripts/sft_translate.py eval_v0 --limit 3
     python3.13 scripts/sft_translate.py eval_v0 --no-readback      # 省一半调用，但放弃 V2 的回读确认
     python3.13 scripts/sft_translate.py eval_v0 --pretty           # 额外输出带缩进的 .json，便于阅读
@@ -20,6 +21,7 @@
 输入：data/<subset>/agent_inputs.jsonl + gold_template.csv（gold_label / conflict_attributes）
 输出：data/<subset>/sft_<teacher>.jsonl，每行：
     {pair_id, gold_label, status: pass|reject, reject_reasons, observations, messages, loss_mask}
+另有 data/<subset>/step1_<teacher>.jsonl：第 1 步 teacher 的原始观察清单（含 raw 原文），未经裁剪/回读/校验，便于核查。
 断点续跑：输出里已有的 pair_id 一律跳过；要重做某条就把它从输出文件里删掉。
 --pretty 另写同名 .json（带缩进的 JSON 数组，模型输出里内嵌的 JSON 字符串已展开），只供阅读；训练请用 .jsonl。
 """
@@ -27,7 +29,7 @@ import argparse, csv, json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from agent_loop import (COORD_MAX, DATA, DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_TOOLS, ImageBook, append_tool_result,
-                        build_user_content, call_api, dump_pretty, extract_json, load_system_prompt,
+                        build_user_content, call_api, dump_pretty, extract_json, get_api_key, load_system_prompt,
                         parse_tool_names, read_records, run_tool, seed_images, tool_guide)
 import category_rules
 
@@ -105,7 +107,7 @@ def ask_teacher(key, teacher, item, base_dir, gold_label, gold_conflicts):
         raise ValueError("teacher 未返回合法观察清单")
     obs = [o for o in parsed["observations"] if isinstance(o, dict) and o.get("attribute")][:MAX_OBS]
     return obs, {"same_subject": parsed.get("same_subject"), "category": (parsed.get("category") or "").strip(),
-                  "raw": text, "usage": resp.get("usage")}
+                  "observations_raw": obs, "raw": text, "usage": resp.get("usage")}
 
 
 # ---------- 第 2 步：落成工具调用 + 回读 ----------
@@ -375,9 +377,7 @@ def main():
                     help="额外输出同名 .json（带缩进的 JSON 数组，内嵌 JSON 已展开），只供阅读")
     args = ap.parse_args()
 
-    key = os.environ.get("DASHSCOPE_API_KEY")
-    if not key:
-        sys.exit("请先 export DASHSCOPE_API_KEY")
+    key = get_api_key()
     try:
         tool_names = parse_tool_names(args.tools)
     except ValueError as e:
@@ -392,13 +392,14 @@ def main():
     gold = load_gold(os.path.join(base_dir, "gold_template.csv"))
 
     out_path = os.path.join(base_dir, f"sft_{args.teacher}{('_' + args.out_tag) if args.out_tag else ''}.jsonl")
+    step1_path = os.path.join(base_dir, f"step1_{args.teacher}{('_' + args.out_tag) if args.out_tag else ''}.jsonl")
     records = read_records(out_path)
     done = {r["pair_id"] for r in records}  # 输出里已有的 pair 一律跳过（含失败的）
     pretty_path = dump_pretty(out_path, records) if args.pretty else None
 
     system_prompt = load_system_prompt() + tool_guide(tool_names, args.max_tool_rounds)
     n_pass = n_reject = n_err = 0
-    with open(out_path, "a", encoding="utf-8") as fout:
+    with open(out_path, "a", encoding="utf-8") as fout, open(step1_path, "a", encoding="utf-8") as fstep1:
         for idx, item in enumerate(items, 1):
             pid = item["pair_id"]
             if pid in done:
@@ -420,6 +421,14 @@ def main():
                     dump_pretty(out_path, records)
                 n_err += 1
                 continue
+            # 第 1 步中间结果单独落盘：teacher 的原始观察清单（未经裁剪/回读/校验）
+            meta = res["meta"]
+            step1_rec = {"pair_id": pid, "gold_label": res["label"],
+                         "same_subject": meta.get("same_subject"), "category": meta.get("category"),
+                         "observations": meta.get("observations_raw"), "raw": meta.get("raw"),
+                         "usage": meta.get("usage")}
+            fstep1.write(json.dumps(step1_rec, ensure_ascii=False) + "\n")
+            fstep1.flush()
             rec = {"pair_id": pid, "gold_label": res["label"], "status": res["status"],
                    "reject_reasons": res["reject_reasons"], "dropped": res["dropped"],
                    "observations": res["observations"],
@@ -449,6 +458,7 @@ def main():
             print(f"{tag} {res['status'].upper()}  观察 {len(res['observations'])} 条{dropped_s}"
                   f"{'' if res['status'] == 'pass' else '｜' + '；'.join(res['reject_reasons'])} ({rec['latency_s']}s)")
     print(f"\n完成：通过 {n_pass}，拒绝 {n_reject}，失败 {n_err} → {out_path}")
+    print(f"第 1 步观察清单中间结果 → {step1_path}")
     if pretty_path:
         print(f"便于阅读的版本 → {pretty_path}")
 

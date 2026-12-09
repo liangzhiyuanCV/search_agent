@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""用百炼（DashScope OpenAI 兼容接口）批量跑 eval 子集。
+"""用任意 OpenAI 兼容接口批量跑 eval 子集（默认百炼 DashScope）。
 
 用法：
-    export DASHSCOPE_API_KEY=sk-xxx
+    export LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1   # 可换成任意 OpenAI 兼容端点
+    export LLM_API_KEY=sk-xxx
     python3 scripts/run_eval.py eval_v0 --model qwen3.8-27b [--limit 3]
                                        [--src auto|original|small] [--max-side 1024]
                                        [--out-tag orig1024] [--enable-thinking]
@@ -22,7 +23,24 @@ import argparse, base64, json, os, subprocess, sys, time, urllib.request, urllib
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 DOCS = os.path.join(ROOT, "docs")
 DATA = os.path.join(ROOT, "data")
-API = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+# ---------- 接口配置：只认两个环境变量 ----------
+# LLM_BASE_URL  OpenAI 兼容的 base url（可以是 .../v1，也可以直接给 .../chat/completions），默认百炼
+# LLM_API_KEY   API Key；兼容旧变量 DASHSCOPE_API_KEY
+# LLM_JSON_MODE 设为 0 时不再发 response_format={"type":"json_object"}（部分第三方端点不支持）
+DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+BASE_URL = (os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
+API = BASE_URL if BASE_URL.endswith("/chat/completions") else BASE_URL + "/chat/completions"
+IS_DASHSCOPE = "dashscope.aliyuncs.com" in BASE_URL
+JSON_MODE = (os.environ.get("LLM_JSON_MODE") or "1").strip() not in ("0", "false", "False", "off")
+
+
+def get_api_key():
+    key = (os.environ.get("LLM_API_KEY") or os.environ.get("DASHSCOPE_API_KEY") or "").strip()
+    if not key:
+        sys.exit("请先 export LLM_API_KEY（LLM_BASE_URL 可选，默认百炼）")
+    return key
+
 
 ORIG_DIR = "images_original"
 
@@ -95,12 +113,15 @@ def build_messages(item, base_dir, src, max_side, system_prompt):
 
 
 def call_api(key, model, messages, enable_thinking=False, retries=3):
-    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096,
-               "enable_thinking": enable_thinking,
-               "response_format": {"type": "json_object"}}
-    req = urllib.request.Request(API, data=json.dumps(payload).encode(),
-                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096}
+    if IS_DASHSCOPE:  # enable_thinking 是百炼私有参数，别的端点不认
+        payload["enable_thinking"] = enable_thinking
+    if JSON_MODE:
+        payload["response_format"] = {"type": "json_object"}
+    data = json.dumps(payload).encode()
     for i in range(retries):
+        req = urllib.request.Request(API, data=data,
+                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
                 return json.load(r)
@@ -109,6 +130,10 @@ def call_api(key, model, messages, enable_thinking=False, retries=3):
             if e.code in (429, 500, 502, 503) and i < retries - 1:
                 time.sleep(3 * (i + 1)); continue
             raise RuntimeError(f"HTTP {e.code}: {body}")
+        except urllib.error.URLError as e:
+            if i < retries - 1:
+                time.sleep(3 * (i + 1)); continue
+            raise RuntimeError(f"连接 {API} 失败：{e.reason}")
 
 
 def extract_json(text):
@@ -138,9 +163,7 @@ def main():
     ap.add_argument("--enable-thinking", action="store_true")
     args = ap.parse_args()
 
-    key = os.environ.get("DASHSCOPE_API_KEY")
-    if not key:
-        sys.exit("请先 export DASHSCOPE_API_KEY")
+    key = get_api_key()
 
     base_dir = os.path.join(DATA, args.subset)
     items = [json.loads(l) for l in open(os.path.join(base_dir, "agent_inputs.jsonl"), encoding="utf-8")]

@@ -2,7 +2,8 @@
 """最小 agent loop：多轮工具调用 + trace 落盘。
 
 用法（必须用 python3.13，它带 Pillow）：
-    export DASHSCOPE_API_KEY=sk-xxx
+    export LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1   # 任意 OpenAI 兼容端点
+    export LLM_API_KEY=sk-xxx
     python3.13 scripts/agent_loop.py eval_v0 --limit 3                       # 默认只装 crop_zoom，最多 3 轮工具
     python3.13 scripts/agent_loop.py eval_v0 --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
     python3.13 scripts/agent_loop.py eval_v0 --no-tools                       # 消融基线
@@ -18,7 +19,7 @@
 import argparse, base64, io, json, os, sys, time, urllib.request, urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run_eval import load_system_prompt, ROOT, DATA, API  # 复用，不重复实现
+from run_eval import load_system_prompt, ROOT, DATA, API, IS_DASHSCOPE, JSON_MODE, get_api_key  # 复用，不重复实现
 import category_rules
 
 from PIL import Image
@@ -327,17 +328,19 @@ def build_user_content(item, base_dir, book):
 # ---------- API ----------
 
 def call_api(key, model, messages, tools=None):
-    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096,
-               "enable_thinking": False}
+    payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096}
+    if IS_DASHSCOPE:  # 百炼私有参数，第三方端点不认
+        payload["enable_thinking"] = False
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
-    else:
+    elif JSON_MODE:
         payload["response_format"] = {"type": "json_object"}
-    req = urllib.request.Request(API, data=json.dumps(payload).encode(),
-                                 headers={"Authorization": f"Bearer {key}",
-                                          "Content-Type": "application/json"})
+    data = json.dumps(payload).encode()
     for i in range(3):
+        req = urllib.request.Request(API, data=data,
+                                     headers={"Authorization": f"Bearer {key}",
+                                              "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
                 return json.load(r)
@@ -347,6 +350,11 @@ def call_api(key, model, messages, tools=None):
                 time.sleep(3 * (i + 1))
                 continue
             raise RuntimeError(f"HTTP {e.code}: {body}")
+        except urllib.error.URLError as e:
+            if i < 2:
+                time.sleep(3 * (i + 1))
+                continue
+            raise RuntimeError(f"连接 {API} 失败：{e.reason}")
 
 
 def extract_json(text):
@@ -438,9 +446,7 @@ def main():
                     help="额外输出同名 .json（带缩进的 JSON 数组，内嵌 JSON 已展开），只供阅读")
     args = ap.parse_args()
 
-    key = os.environ.get("DASHSCOPE_API_KEY")
-    if not key:
-        sys.exit("请先 export DASHSCOPE_API_KEY")
+    key = get_api_key()
 
     try:
         tool_names = [] if args.no_tools else parse_tool_names(args.tools)

@@ -12,7 +12,8 @@
 运行：
 
 ```bash
-export DASHSCOPE_API_KEY=sk-xxx
+export LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+export LLM_API_KEY=sk-xxx
 python3.13 scripts/agent_loop.py eval_demo            # 带工具，输出 traces_*.jsonl
 python3.13 scripts/sft_translate.py eval_demo        # 反推 SFT 轨迹，输出 sft_*.jsonl
 ```

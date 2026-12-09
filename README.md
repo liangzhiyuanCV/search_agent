@@ -31,12 +31,13 @@
 
 ## 快速开始
 
-依赖：Python 3.12+ 与 Pillow；[阿里云百炼](https://bailian.console.aliyun.com/) 的 API Key。
+依赖：Python 3.12+ 与 Pillow；任意 OpenAI 兼容的模型接口（默认百炼）。
 
 ```bash
 git clone git@github.com:liangzhiyuanCV/search_agent.git
 cd search_agent
-export DASHSCOPE_API_KEY=sk-xxx                 # 只走环境变量，不要写进代码
+export LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1   # 换成任意 OpenAI 兼容端点
+export LLM_API_KEY=sk-xxx                       # 只走环境变量，不要写进代码
 
 python3.13 scripts/agent_loop.py eval_demo      # 带工具的 loop：默认只装 crop_zoom，最多 3 轮
 python3.13 scripts/agent_loop.py eval_demo --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
@@ -69,4 +70,5 @@ python3.13 scripts/agent_loop.py eval_demo --pretty
 
 - 路径：清单中的图片路径相对 `data/`；测试集内路径相对该测试集目录。
 - 规范只读：Agent 运行时只查询 `docs/电商图搜Agent判定规范.md`，修改须人工评审并升版。
-- 密钥：API Key 只通过环境变量 `DASHSCOPE_API_KEY` 传入，不写入任何文件。
+- 接口：`LLM_BASE_URL`（OpenAI 兼容 base url，可写 `.../v1` 或完整的 `.../chat/completions`，默认百炼）与 `LLM_API_KEY` 两个环境变量；`enable_thinking`、`response_format` 只在百炼端点下发，其它端点自动跳过。
+- 密钥：API Key 只通过环境变量 `LLM_API_KEY`（兼容旧名 `DASHSCOPE_API_KEY`）传入，不写入任何文件。
