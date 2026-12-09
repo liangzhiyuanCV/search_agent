@@ -2,7 +2,7 @@
 """三步翻译：强模型 + 金标 → 可验证的工具调用轨迹 → SFT 训练样本。
 
     第 1 步  让强模型（teacher）在「结论已锁定为金标」的前提下，输出结构化观察清单：
-            每个属性在哪张图的哪个区域（归一化坐标）、两边各看到什么、是同是异。
+            每个属性在哪张图的哪个区域（0~1000 坐标）、两边各看到什么、是同是异。
     第 2 步  把每个区域落成真实的 crop_zoom 调用并执行，拿到裁片；
             再把裁片送回 teacher 做回读（readback）：裁片里到底有没有那个属性。
     第 3 步  程序化校验三条硬规则，任何一条不过整条丢弃：
@@ -26,7 +26,7 @@
 import argparse, csv, json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_loop import (DATA, DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_TOOLS, ImageBook, append_tool_result,
+from agent_loop import (COORD_MAX, DATA, DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_TOOLS, ImageBook, append_tool_result,
                         build_user_content, call_api, dump_pretty, extract_json, load_system_prompt,
                         parse_tool_names, read_records, run_tool, seed_images, tool_guide)
 import category_rules
@@ -62,7 +62,7 @@ TEACHER_SYSTEM = """你是电商同款判定的标注员。你会拿到：搜索
 
 要求：
 1. 每条观察对应一个属性。属性名用简短中文（如 鞋面拼接分区 / 大底纹路 / 配色 / logo 位置）。
-2. 每条观察必须给出搜索图区域 region_a 和商品图区域 region_b，格式 [x1, y1, x2, y2]，即区域左上角和右下角，均为 0~1 的比例坐标，且 x2 > x1、y2 > y1。区域要框住属性本身，不要框整张图。
+2. 每条观察必须给出搜索图区域 region_a 和商品图区域 region_b，格式 [x1, y1, x2, y2]，即区域左上角和右下角，均为 0~1000 的整数坐标，相对各自图片的宽和高（左上角为 0，与 Qwen 的框选坐标一致），且 x2 > x1、y2 > y1。区域要框住属性本身，不要框整张图。
 3. image_b 写商品侧用哪张图（M / V1 / V2 / V3 / V4）。
 4. role 只有三种：same（两边一致）、diff（两边不同）、unverified（至少一侧不可见）。role=unverified 时，不可见的那一侧 region 填 [0, 0, 0, 0]。
 5. tier 只有三种：decisive（决定性）/ general（一般）/ ignore（可忽略）。
@@ -73,7 +73,7 @@ TEACHER_SYSTEM = """你是电商同款判定的标注员。你会拿到：搜索
 严格输出一个 JSON 对象：
 {"same_subject": true/false, "category": "类目名", "observations": [
   {"attribute": "...", "tier": "decisive", "role": "same", "image_b": "M",
-   "region_a": [0.1, 0.2, 0.4, 0.6], "region_b": [0.1, 0.2, 0.4, 0.6],
+   "region_a": [100, 200, 400, 600], "region_b": [100, 200, 400, 600],
    "obs_a": "...", "obs_b": "..."}
 ]}"""
 
@@ -111,14 +111,14 @@ def ask_teacher(key, teacher, item, base_dir, gold_label, gold_conflicts):
 # ---------- 第 2 步：落成工具调用 + 回读 ----------
 
 def _corners_to_xywh(r):
-    """teacher 按两角 [x1,y1,x2,y2] 给坐标；转成 crop_zoom 需要的 [x,y,w,h]。非法或全零返回 None。"""
+    """teacher 按两角 [x1,y1,x2,y2] 给 0~1000 坐标；转成 crop_zoom 需要的 [x,y,w,h]（同一刻度）。非法返回 None。"""
     if not (isinstance(r, (list, tuple)) and len(r) == 4
             and all(isinstance(v, (int, float)) for v in r)):
         return None
     x1, y1, x2, y2 = r
-    if not (0 <= x1 <= 1 and 0 <= y1 <= 1 and 0 <= x2 <= 1 and 0 <= y2 <= 1):
+    if not all(0 <= v <= COORD_MAX for v in r):
         return None
-    if x2 - x1 < 0.02 or y2 - y1 < 0.02:
+    if x2 - x1 < COORD_MAX * 0.02 or y2 - y1 < COORD_MAX * 0.02:
         return None
     return [x1, y1, x2 - x1, y2 - y1]
 

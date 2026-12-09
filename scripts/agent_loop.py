@@ -28,6 +28,7 @@ MAX_SIDE = 1024  # 送模型的最大边长
 
 DEFAULT_TOOLS = ["crop_zoom"]   # 默认只装切图工具
 DEFAULT_MAX_TOOL_ROUNDS = 3     # 默认最多 3 轮工具调用
+COORD_MAX = 1000                # 坐标上限：坐标为相对图片宽高的 0~COORD_MAX，与 Qwen 系列的定位坐标对齐
 
 
 def read_records(path):
@@ -123,8 +124,9 @@ def tool_crop_zoom(book, a):
         return "失败：找不到图片编号 " + str(a.get("image_id")), None
     im = Image.open(p).convert("RGB")
     W, H = im.size
-    x, y = float(a["x"]), float(a["y"])
-    w, h = float(a["w"]), float(a["h"])
+    k = COORD_MAX  # 坐标是相对宽高的 0~1000，先换成像素比例
+    x, y = float(a["x"]) / k, float(a["y"]) / k
+    w, h = float(a["w"]) / k, float(a["h"]) / k
     if w <= 0 or h <= 0:
         return "失败：w/h 必须大于 0", None
     box = (int(x * W), int(y * H), int((x + w) * W), int((y + h) * H))
@@ -181,17 +183,21 @@ TOOL_REGISTRY = {
                     "type": "object",
                     "properties": {
                         "image_id": {"type": "string", "description": "图片编号，如 S / M / V1"},
-                        "x": {"type": "number", "description": "裁剪框左上角横坐标，0~1 的比例"},
-                        "y": {"type": "number", "description": "裁剪框左上角纵坐标，0~1 的比例"},
-                        "w": {"type": "number", "description": "裁剪框宽度，0~1 的比例"},
-                        "h": {"type": "number", "description": "裁剪框高度，0~1 的比例"},
+                        "x": {"type": "integer", "minimum": 0, "maximum": COORD_MAX,
+                          "description": "裁剪框左上角横坐标，0~1000 的整数，相对图片宽/高"},
+                        "y": {"type": "integer", "minimum": 0, "maximum": COORD_MAX,
+                          "description": "裁剪框左上角纵坐标，0~1000 的整数，相对图片高"},
+                        "w": {"type": "integer", "minimum": 0, "maximum": COORD_MAX,
+                          "description": "裁剪框宽度，0~1000 的整数，相对图片宽"},
+                        "h": {"type": "integer", "minimum": 0, "maximum": COORD_MAX,
+                          "description": "裁剪框高度，0~1000 的整数，相对图片高"},
                         "zoom": {"type": "number", "description": "放大倍数，1~4，默认 2"},
                     },
                     "required": ["image_id", "x", "y", "w", "h"],
                 },
             },
         },
-        "guide": "- 需要看清细节（材质、接口、文字、花纹）时用 crop_zoom，可以连续用，每次放大一块区域。",
+        "guide": "- 需要看清细节（材质、接口、文字、花纹）时用 crop_zoom，可以连续用，每次放大一块区域。坐标 x/y/w/h 为 0~1000 的整数，相对图片的宽和高（左上角为 0），与 Qwen 的框选坐标一致。",
         "handler": tool_crop_zoom,
     },
     "compose_compare": {
@@ -471,9 +477,10 @@ def main():
             fout.flush()
             if args.pretty:
                 dump_pretty(out_path, records)
-            if tr.get("error") is not None:
+            if tr.get("parsed") is None:
                 n_bad += 1
-                print(f"{tag_s} 未拿到合法 JSON（工具 {tr['tool_calls']} 次，{tr['latency_s']}s）")
+                print(f"{tag_s} 未拿到合法 JSON：" + (tr["error"] if tr.get("error") else
+                      f"工具 {tr.get('tool_calls')} 次，{tr.get('latency_s')}s"))
             else:
                 n_ok += 1
                 print(f"{tag_s} label={tr['label']} 工具 {tr['tool_calls']} 次 "
