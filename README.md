@@ -19,6 +19,7 @@
 │   └── rules/                类目属性规则库（18 类目 / 83 属性）+ 说明
 └── scripts/                  代码
     ├── agent_loop.py         最小 agent loop：可插拔工具（默认只装 crop_zoom）+ 最多 3 轮工具调用 + trace 落盘（需 python3.13 + Pillow）
+    ├── agent_loop_sdk.py     同上，改用 openai 官方 SDK 发请求，多一个 --workers 并发（需 python3.13 + Pillow + openai）
     ├── sft_translate.py      三步翻译：强模型 + 金标 → 校验过的工具轨迹 → SFT 样本（需 python3.13）
     ├── run_eval.py           单次多模态调用批量评测（无工具循环）
     ├── category_rules.py     类目规则查询工具（纯标准库）
@@ -31,7 +32,7 @@
 
 ## 快速开始
 
-依赖：Python 3.12+ 与 Pillow；任意 OpenAI 兼容的模型接口（默认百炼）。
+依赖：Python 3.12+ 与 Pillow（`agent_loop_sdk.py` 另需 `pip install openai`）；任意 OpenAI 兼容的模型接口（默认百炼）。
 
 ```bash
 git clone git@github.com:liangzhiyuanCV/search_agent.git
@@ -42,6 +43,7 @@ export LLM_API_KEY=sk-xxx                       # 只走环境变量，不要写
 python3.13 scripts/agent_loop.py eval_demo      # 带工具的 loop：默认只装 crop_zoom，最多 3 轮
 python3.13 scripts/agent_loop.py eval_demo --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
 python3.13 scripts/agent_loop.py eval_demo --no-tools                       # 消融基线
+python3.13 scripts/agent_loop_sdk.py eval_demo --workers 4                  # 同一套流程走 openai SDK，4 条并发
 python3.13 scripts/sft_translate.py eval_demo    # 用金标反推 SFT 轨迹（teacher 默认 qwen3.8-27b；--tools / --max-tool-rounds 与 loop 对齐）
 python3 scripts/run_eval.py eval_demo            # 单次调用（学生默认 qwen3.5-35b-a3b）
 
@@ -50,6 +52,8 @@ python3.13 scripts/agent_loop.py eval_demo --pretty
 ```
 
 `agent_loop.py` 和 `sft_translate.py` 的结果默认写成 `.jsonl`（每行一条记录，供训练、评测和断点续跑使用）。加 `--pretty` 后额外输出一份带缩进的 `.json`，其中模型输出里内嵌的 JSON 字符串已展开，只供阅读，不用于训练。
+
+`agent_loop_sdk.py` 与 `agent_loop.py` 是同一套流程的两版实现：工具、提示词、消息排列全部复用，轨迹字段逐字一致，只是前者走 `openai` SDK（自带超时与重试）、支持 `--workers` 并发。它的输出文件名额外带 `-sdk` 后缀，不会覆盖 urllib 版的结果，两者可直接对跑比较。
 
 `agent_inputs.jsonl` 的每一行是一组输入：搜索图、商品主图、最多 4 张轮播图、标题、可选 SKU；图片路径相对测试集目录。换成你自己的数据只需按同样格式准备该文件。
 
