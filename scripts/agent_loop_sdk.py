@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from openai import OpenAI, OpenAIError
 from agent_loop import (DATA, DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_TOOLS, ImageBook, append_tool_result,
-                        build_user_content, dump_pretty, extract_json, load_system_prompt,
+                        assemble_chunks, build_user_content, dump_pretty, extract_json, load_system_prompt,
                         parse_tool_names, read_records, run_tool, tool_specs, tool_guide)
 from run_eval import BASE_URL, IS_DASHSCOPE, JSON_MODE, get_api_key
 
@@ -30,7 +30,7 @@ def make_client():
     return OpenAI(base_url=BASE_URL, api_key=get_api_key(), timeout=180, max_retries=3)
 
 
-def chat_once(client, model, messages, tools=None):
+def chat_once(client, model, messages, tools=None, stream=True, on_text=None):
     kwargs = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096}
     if tools:
         kwargs["tools"] = tools
@@ -39,29 +39,30 @@ def chat_once(client, model, messages, tools=None):
         kwargs["response_format"] = {"type": "json_object"}
     if IS_DASHSCOPE:  # 百炼私有参数，走 extra_body 透传
         kwargs["extra_body"] = {"enable_thinking": False}
+    if not stream:
+        try:
+            # 统一转成 dict，下游只认这一种形状（流式那条路也是 dict）
+            return client.chat.completions.create(**kwargs).model_dump()
+        except OpenAIError as e:
+            raise RuntimeError(f"{type(e).__name__}: {e}") from e
+    kwargs["stream"] = True
+    kwargs["stream_options"] = {"include_usage": True}
     try:
-        return client.chat.completions.create(**kwargs)
+        return assemble_chunks((c.model_dump() for c in client.chat.completions.create(**kwargs)), on_text)
     except OpenAIError as e:
+        if "stream_options" in str(e):  # 个别端点不认，去掉再来一次
+            kwargs.pop("stream_options")
+            try:
+                return assemble_chunks((c.model_dump() for c in client.chat.completions.create(**kwargs)), on_text)
+            except OpenAIError as e2:
+                raise RuntimeError(f"{type(e2).__name__}: {e2}") from e2
         raise RuntimeError(f"{type(e).__name__}: {e}") from e
 
 
-def assistant_message(msg):
-    """SDK 返回的是对象，这里转回 OpenAI 消息格式，保证和 agent_loop / SFT 数据同构。"""
-    out = {"role": "assistant", "content": msg.content or ""}
-    if msg.tool_calls:
-        out["tool_calls"] = [{"id": tc.id, "type": "function",
-                              "function": {"name": tc.function.name,
-                                           "arguments": tc.function.arguments or "{}"}}
-                             for tc in msg.tool_calls]
-    return out
-
-
-def usage_of(resp):
-    return resp.usage.model_dump() if getattr(resp, "usage", None) else None
-
-
-def run_one(client, item, base_dir, model, system_prompt, tool_names, max_tool_rounds, max_calls):
-    """与 agent_loop.run_one 同一套流程：工具轮数用完仍没拿到 JSON，就再要一次纯文本。"""
+def run_one(client, item, base_dir, model, system_prompt, tool_names, max_tool_rounds, max_calls,
+            stream=True, echo=False):
+    """与 agent_loop.run_one 同一套流程：工具轮数用完仍没拿到 JSON，就再要一次纯文本。
+    消息一律用 dict 表示（和 agent_loop / SFT 数据同构），SDK 的 chunk 已在 chat_once 里转好。"""
     book = ImageBook(base_dir, item["pair_id"])
     messages = [{"role": "system", "content": system_prompt},
                 {"role": "user", "content": build_user_content(item, base_dir, book)}]
@@ -72,38 +73,50 @@ def run_one(client, item, base_dir, model, system_prompt, tool_names, max_tool_r
     n_calls = 0
     parsed = None
 
+    def on_text(piece):
+        sys.stderr.write(piece)
+        sys.stderr.flush()
+
+    def ask(msgs, tools):
+        return chat_once(client, model, msgs, tools, stream=stream, on_text=on_text if echo else None)
+
     for turn in range(max_tool_rounds + 1):
         tools = tool_specs(tool_names) if (tool_names and turn < max_tool_rounds and n_calls < max_calls) else None
-        resp = chat_once(client, model, messages, tools)
-        msg = resp.choices[0].message
-        messages.append(assistant_message(msg))
-        trace["turns"].append({"turn": turn, "content": msg.content,
-                               "tools": [tc.function.name for tc in (msg.tool_calls or [])],
-                               "usage": usage_of(resp)})
+        resp = ask(messages, tools)
+        if echo:
+            sys.stderr.write("\n")
+        msg = resp["choices"][0]["message"]
+        messages.append({"role": "assistant", "content": msg.get("content"),
+                         **({"tool_calls": msg["tool_calls"]} if msg.get("tool_calls") else {})})
+        trace["turns"].append({"turn": turn, "content": msg.get("content"),
+                               "tools": [tc["function"]["name"] for tc in (msg.get("tool_calls") or [])],
+                               "usage": resp.get("usage")})
 
-        if not msg.tool_calls:
-            parsed = extract_json(msg.content)
+        if not msg.get("tool_calls"):
+            parsed = extract_json(msg.get("content"))
             break
 
-        for tc in msg.tool_calls:
+        for tc in msg["tool_calls"]:
             try:
-                args = json.loads(tc.function.arguments or "{}")
+                args = json.loads(tc["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
             t1 = time.time()
-            text, new_id = run_tool(tc.function.name, args, book)
+            text, new_id = run_tool(tc["function"]["name"], args, book)
             n_calls += 1
             trace["turns"][-1].setdefault("tool_results", []).append(
-                {"name": tc.function.name, "args": args, "ok": not text.startswith("失败"),
+                {"name": tc["function"]["name"], "args": args, "ok": not text.startswith("失败"),
                  "new_image": new_id, "latency_s": round(time.time() - t1, 2)})
-            append_tool_result(messages, book, tc.id, text, new_id)
+            append_tool_result(messages, book, tc["id"], text, new_id)
 
     if parsed is None:
         messages.append({"role": "user", "content": "工具轮数已用完。请基于已有证据直接输出最终 JSON。"})
-        resp = chat_once(client, model, messages, None)
-        msg = resp.choices[0].message
-        trace["turns"].append({"turn": "final", "content": msg.content, "tools": [], "usage": usage_of(resp)})
-        parsed = extract_json(msg.content)
+        resp = ask(messages, None)
+        if echo:
+            sys.stderr.write("\n")
+        msg = resp["choices"][0]["message"]
+        trace["turns"].append({"turn": "final", "content": msg.get("content"), "tools": [], "usage": resp.get("usage")})
+        parsed = extract_json(msg.get("content"))
 
     trace["parsed"] = parsed
     trace["label"] = (parsed or {}).get("label")
@@ -125,9 +138,15 @@ def main():
     ap.add_argument("--no-tools", action="store_true", help="消融基线：不挂任何工具")
     ap.add_argument("--workers", type=int, default=1, help="并发跑几个 pair，默认 1；接口限流时调小")
     ap.add_argument("--out-tag", default="")
+    ap.add_argument("--no-stream", action="store_true",
+                    help="关掉流式，改回一次性 JSON（排查服务端 SSE 兼容问题时用）")
+    ap.add_argument("--show-stream", action="store_true",
+                    help="把流式增量文本实时打到 stderr；并发时多个 pair 会交织，建议配 --workers 1")
     ap.add_argument("--pretty", action="store_true",
                     help="额外输出同名 .json（带缩进的 JSON 数组，内嵌 JSON 已展开），只供阅读")
     args = ap.parse_args()
+
+    stream = not args.no_stream
 
     try:
         tool_names = [] if args.no_tools else parse_tool_names(args.tools)
@@ -156,7 +175,8 @@ def main():
 
     with open(out_path, "a", encoding="utf-8") as fout, ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(run_one, client, it, base_dir, args.model, system_prompt,
-                               tool_names, args.max_tool_rounds, args.max_calls): it for it in todo}
+                               tool_names, args.max_tool_rounds, args.max_calls,
+                               stream, args.show_stream): it for it in todo}
         for i, fut in enumerate(as_completed(futures), 1):
             item = futures[fut]
             tag_s = f"[{i}/{total}] {item['pair_id']}"

@@ -8,6 +8,11 @@
     python3.13 scripts/agent_loop.py eval_v0 --tools crop_zoom,lookup_category_rules --max-tool-rounds 5
     python3.13 scripts/agent_loop.py eval_v0 --no-tools                       # 消融基线
     python3.13 scripts/agent_loop.py eval_v0 --pretty                         # 额外输出带缩进的 .json，便于阅读
+    python3.13 scripts/agent_loop.py eval_v0 --show-stream                    # 把流式增量实时打出来
+    python3.13 scripts/agent_loop.py eval_v0 --no-stream                      # 关掉流式，改回一次性 JSON
+
+请求默认走 stream=True（SSE）：文本增量边到边收，tool_calls 的 arguments 分片按 index 累积拼好，
+收完仍还原成普通 response 的 dict，下游逻辑不用改。
 
 输出：data/<subset>/traces_<model>_<tag>.jsonl，每行一个 pair 的完整轨迹（含本次 tools / max_tool_rounds）。
 断点续跑：只跳过「parsed 非空」的行，失败的会重试。
@@ -325,9 +330,16 @@ def build_user_content(item, base_dir, book):
     return content
 
 
-# ---------- API ----------
+# ---------- API（流式） ----------
+# 请求一律带 stream=True，按 SSE 收增量：文本边到边打印，tool_calls 的 arguments 往往被切成
+# 多个分片，必须按 index 累积、拼完再解析。收完仍然还原成普通 response 的 dict 形状，
+# 所以 run_one / sft_translate 那边的代码一行不用改。
 
-def call_api(key, model, messages, tools=None):
+STREAM = True        # 是否流式；--no-stream 时置 False，回落到一次性 JSON
+STREAM_USAGE = True  # 是否要结尾的 usage 分片（OpenAI / 百炼 / vLLM 都支持；报 400 会自动关掉）
+
+
+def build_payload(model, messages, tools, stream):
     payload = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 4096}
     if IS_DASHSCOPE:  # 百炼私有参数，第三方端点不认
         payload["enable_thinking"] = False
@@ -336,25 +348,101 @@ def call_api(key, model, messages, tools=None):
         payload["tool_choice"] = "auto"
     elif JSON_MODE:
         payload["response_format"] = {"type": "json_object"}
-    data = json.dumps(payload).encode()
-    for i in range(3):
-        req = urllib.request.Request(API, data=data,
+    if stream:
+        payload["stream"] = True
+        if STREAM_USAGE:
+            payload["stream_options"] = {"include_usage": True}
+    return payload
+
+
+def iter_sse_payloads(resp):
+    """把 SSE 响应体拆成一个个 chunk dict（跳过心跳、半包和非 JSON 行）。"""
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line or line.startswith(":"):  # 空行 / 心跳注释
+            continue
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if line == "[DONE]":
+            break
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            continue  # 半包或非 JSON 心跳，跳过
+
+
+def assemble_chunks(chunks, on_text=None):
+    """把 chunk 序列拼回 {"choices":[{"message": {...}}], "usage": {...}}。
+    urllib 版和 openai SDK 版共用这一段，保证两版结果一致。"""
+    content, calls, usage, finish = [], {}, None, None
+    for chunk in chunks:
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for ch in chunk.get("choices") or []:
+            if ch.get("finish_reason"):
+                finish = ch["finish_reason"]
+            delta = ch.get("delta") or {}
+            piece = delta.get("content") or ""
+            if piece:
+                content.append(piece)
+                if on_text:
+                    on_text(piece)
+            for tc in delta.get("tool_calls") or []:
+                slot = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "arguments": ""})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name") and fn["name"] not in slot["name"]:  # 名字一般只发一次，避免重复拼接
+                    slot["name"] += fn["name"]
+                if fn.get("arguments"):
+                    slot["arguments"] += fn["arguments"]  # 参数必是分片，逐段累积
+    message = {"role": "assistant", "content": "".join(content) or None}
+    if calls:
+        message["tool_calls"] = [{"id": v["id"] or f"call_{i}", "type": "function",
+                                  "function": {"name": v["name"], "arguments": v["arguments"] or "{}"}}
+                                 for i, v in sorted(calls.items())]
+    return {"choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}
+
+
+def consume_stream(resp, on_text=None):
+    """urllib 响应 → 拼好的 response dict。"""
+    return assemble_chunks(iter_sse_payloads(resp), on_text)
+
+
+def call_api(key, model, messages, tools=None, stream=None, on_text=None):
+    """stream=None 时跟随模块级 STREAM。on_text 用来把文本增量实时打出去（只影响显示，不影响结果）。
+    stream_options 被服务端拒掉的那次重试不占重试次数。"""
+    global STREAM_USAGE
+    use_stream = STREAM if stream is None else stream
+    attempt = 0
+    while attempt < 3:
+        payload = build_payload(model, messages, tools, use_stream)
+        req = urllib.request.Request(API, data=json.dumps(payload).encode(),
                                      headers={"Authorization": f"Bearer {key}",
                                               "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
-                return json.load(r)
+                if not use_stream:
+                    return json.load(r)
+                return consume_stream(r, on_text)
         except urllib.error.HTTPError as e:
             body = e.read().decode()[:500]
-            if e.code in (429, 500, 502, 503) and i < 2:
-                time.sleep(3 * (i + 1))
+            # 有的服务端不认 stream_options，去掉后原样再发一次
+            if use_stream and STREAM_USAGE and "stream_options" in body:
+                STREAM_USAGE = False
+                continue
+            attempt += 1
+            if e.code in (429, 500, 502, 503) and attempt < 3:
+                time.sleep(3 * attempt)
                 continue
             raise RuntimeError(f"HTTP {e.code}: {body}")
         except urllib.error.URLError as e:
-            if i < 2:
-                time.sleep(3 * (i + 1))
+            attempt += 1
+            if attempt < 3:
+                time.sleep(3 * attempt)
                 continue
             raise RuntimeError(f"连接 {API} 失败：{e.reason}")
+    raise RuntimeError("请求重试 3 次仍失败")
 
 
 def extract_json(text):
@@ -372,9 +460,10 @@ def extract_json(text):
 
 # ---------- 主循环 ----------
 
-def run_one(item, base_dir, key, model, system_prompt, tool_names, max_tool_rounds, max_calls):
+def run_one(item, base_dir, key, model, system_prompt, tool_names, max_tool_rounds, max_calls,
+            stream=None, echo=False):
     """tool_names 为空 = 不挂工具。max_tool_rounds = 允许带 tool_calls 的 assistant 轮数；
-    最后一轮不挂工具，模型必须直接给结论。"""
+    最后一轮不挂工具，模型必须直接给结论。echo=True 时把流式文本实时打到 stderr。"""
     book = ImageBook(base_dir, item["pair_id"])
     messages = [{"role": "system", "content": system_prompt},
                 {"role": "user", "content": build_user_content(item, base_dir, book)}]
@@ -385,9 +474,15 @@ def run_one(item, base_dir, key, model, system_prompt, tool_names, max_tool_roun
     n_calls = 0
     parsed = None
 
+    def on_text(piece):
+        sys.stderr.write(piece)
+        sys.stderr.flush()
+
     for turn in range(max_tool_rounds + 1):
         tools = tool_specs(tool_names) if (tool_names and turn < max_tool_rounds and n_calls < max_calls) else None
-        resp = call_api(key, model, messages, tools)
+        resp = call_api(key, model, messages, tools, stream=stream, on_text=on_text if echo else None)
+        if echo:
+            sys.stderr.write("\n")
         msg = resp["choices"][0]["message"]
         messages.append({"role": "assistant",
                          "content": msg.get("content"),
@@ -416,7 +511,9 @@ def run_one(item, base_dir, key, model, system_prompt, tool_names, max_tool_roun
     # 轮数用完仍没拿到合法 JSON：不带工具再要一次
     if parsed is None:
         messages.append({"role": "user", "content": "工具轮数已用完。请基于已有证据直接输出最终 JSON。"})
-        resp = call_api(key, model, messages, None)
+        resp = call_api(key, model, messages, None, stream=stream, on_text=on_text if echo else None)
+        if echo:
+            sys.stderr.write("\n")
         msg = resp["choices"][0]["message"]
         trace["turns"].append({"turn": "final", "content": msg.get("content"),
                                "tools": [], "usage": resp.get("usage")})
@@ -442,10 +539,15 @@ def main():
     ap.add_argument("--max-calls", type=int, default=8, help="单个样本最多几次工具调用（安全上限）")
     ap.add_argument("--no-tools", action="store_true", help="消融基线：不挂任何工具")
     ap.add_argument("--out-tag", default="")
+    ap.add_argument("--no-stream", action="store_true",
+                    help="关掉流式，改回一次性 JSON（排查服务端 SSE 兼容问题时用）")
+    ap.add_argument("--show-stream", action="store_true",
+                    help="把流式增量文本实时打到 stderr，看得见模型在写什么")
     ap.add_argument("--pretty", action="store_true",
                     help="额外输出同名 .json（带缩进的 JSON 数组，内嵌 JSON 已展开），只供阅读")
     args = ap.parse_args()
 
+    stream = not args.no_stream
     key = get_api_key()
 
     try:
@@ -474,7 +576,8 @@ def main():
             tag_s = f"[{idx}/{len(items)}] {item['pair_id']}"
             try:
                 tr = run_one(item, base_dir, key, args.model, system_prompt,
-                             tool_names, args.max_tool_rounds, args.max_calls)
+                             tool_names, args.max_tool_rounds, args.max_calls,
+                             stream=stream, echo=args.show_stream)
             except Exception as e:
                 print(f"{tag_s} 失败：{e}")
                 tr = {"pair_id": item["pair_id"], "error": str(e)}
